@@ -14,6 +14,7 @@ import {
   Clock,
 } from "lucide-react";
 import { getProjectsFn } from "@/lib/server-functions/projects";
+import { cleanErrorMessage } from "@/lib/error-utils";
 
 export const Route = createFileRoute("/app/projects")({
   head: () => ({
@@ -81,7 +82,7 @@ function Projects() {
         }
       } catch (err) {
         setErrorMsg(
-          err instanceof Error ? err.message : "Failed to load projects from workspace database."
+          cleanErrorMessage(err, "Failed to load projects from workspace database."),
         );
       } finally {
         setIsLoading(false);

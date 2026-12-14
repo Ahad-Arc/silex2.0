@@ -1,4 +1,5 @@
 import { getAIConfig, AIConfig } from "./config";
+import { getServerSecret } from "@/lib/server-env";
 
 export interface GenerateTextOptions {
   prompt: string;
@@ -75,14 +76,29 @@ export class GeminiAIProvider implements AIProvider {
     model: string = "gemini-3.6-flash",
     embeddingModel: string = "gemini-embedding-001",
   ) {
-    this.apiKey = apiKey;
-    this.model = model;
-    this.embeddingModel = embeddingModel;
+    this.apiKey = apiKey.trim();
+    this.model = model.trim();
+    this.embeddingModel = embeddingModel.trim();
+  }
+
+  private parseUpstreamErrorMessage(rawText: string, status: number): string {
+    try {
+      const parsed = JSON.parse(rawText) as { error?: { message?: string; status?: string } };
+      if (parsed?.error?.message) {
+        return parsed.error.message;
+      }
+    } catch {
+      // Plain text error body
+    }
+    return rawText.trim() || `HTTP ${status}`;
   }
 
   async generateText(options: GenerateTextOptions): Promise<GenerateTextResult> {
+    if (!this.apiKey) {
+      throw new Error("AI_CONFIG_ERROR: GEMINI_API_KEY is missing or empty on the server.");
+    }
     // Structural API request handling for Gemini REST endpoint
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent?key=${this.apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
     const payload = {
       contents: [
         {
@@ -107,7 +123,8 @@ export class GeminiAIProvider implements AIProvider {
 
     if (!response.ok) {
       const errText = await response.text();
-      throw new Error(`Gemini API error (${response.status}): ${errText}`);
+      const detail = this.parseUpstreamErrorMessage(errText, response.status);
+      throw new Error(`Gemini API error (${response.status}): ${detail}`);
     }
 
     const data = await response.json();
@@ -123,7 +140,10 @@ export class GeminiAIProvider implements AIProvider {
   }
 
   async createEmbedding(text: string): Promise<CreateEmbeddingResult> {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.embeddingModel}:embedContent?key=${this.apiKey}`;
+    if (!this.apiKey) {
+      throw new Error("AI_CONFIG_ERROR: GEMINI_API_KEY is missing or empty on the server.");
+    }
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.embeddingModel}:embedContent?key=${encodeURIComponent(this.apiKey)}`;
     const payload = {
       model: `models/${this.embeddingModel}`,
       content: { parts: [{ text }] },
@@ -138,7 +158,8 @@ export class GeminiAIProvider implements AIProvider {
 
     if (!response.ok) {
       const errText = await response.text();
-      throw new Error(`Gemini Embedding API failure (${response.status}): ${errText}`);
+      const detail = this.parseUpstreamErrorMessage(errText, response.status);
+      throw new Error(`Gemini Embedding API failure (${response.status}): ${detail}`);
     }
 
     const data = await response.json();
@@ -165,8 +186,9 @@ export function getAIProvider(): AIProvider {
     return new MockAIProvider();
   }
 
-  if (config.provider === "gemini" && process.env.GEMINI_API_KEY) {
-    return new GeminiAIProvider(process.env.GEMINI_API_KEY, config.model, config.embeddingModel);
+  const geminiKey = (getServerSecret("GEMINI_API_KEY") || process.env.GEMINI_API_KEY || "").trim();
+  if (config.provider === "gemini" && geminiKey) {
+    return new GeminiAIProvider(geminiKey, config.model, config.embeddingModel);
   }
 
   return new MockAIProvider();

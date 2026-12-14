@@ -4,18 +4,24 @@
  * Implements workspace-isolated CRUD and security boundaries for:
  * 1. getWorkspaceSettingsFn — retrieve active workspace settings and profile
  * 2. updateWorkspaceSettingsFn — update workspace and billing settings (admin/owner only)
- * 3. getWorkspaceMembersFn — retrieve active member roster with safe fields
- * 4. createWorkspaceInvitationFn — create cryptographically hashed shareable invite ($0 email)
- * 5. updateMemberRoleFn — role hierarchy management with final-owner protection
- * 6. removeWorkspaceMemberFn — member deactivation with final-owner protection
+ * 3. getWorkspaceMembersFn / getWorkspaceMembersAndInvitesFn — retrieve active member roster & pending invitations
+ * 4. createWorkspaceInvitationFn / inviteWorkspaceMemberFn — create cryptographically hashed invite & dispatch Supabase Auth email
+ * 5. revokeWorkspaceInvitationFn / resendWorkspaceInvitationFn — manage pending email invitations
+ * 6. acceptWorkspaceInvitationFn — auto-accept pending workspace invitations on login/callback
+ * 7. updateMemberRoleFn — role hierarchy management with final-owner protection
+ * 8. removeWorkspaceMemberFn — member deactivation with final-owner protection
  */
 
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { eq, and, isNull, desc, count, ne } from "drizzle-orm";
+import { eq, and, isNull, desc, count, ne, gt, sql } from "drizzle-orm";
 import { randomBytes, createHash } from "node:crypto";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
-import { db } from "@/db";
+import { getServerAuthContext } from "@/lib/supabase/server-context";
+import { createSupabaseAdminClient } from "@/lib/supabase/server";
+import { getServerSecret } from "@/lib/server-env";
+import { DEFAULT_APP_ORIGIN, getRequestOriginSafe, parseUrlSafe } from "@/lib/url-utils";
+import { getDb } from "@/db";
 import {
   workspaces,
   workspaceMembers,
@@ -89,13 +95,29 @@ export const createWorkspaceInvitationInputSchema = z.object({
     .trim()
     .email("A valid email address is required")
     .max(255, "Email cannot exceed 255 characters"),
-  role: z.enum(["admin", "member"]).default("member"),
+  role: z.enum(["admin", "member", "viewer"]).default("member"),
+  origin: z.string().optional(),
+});
+
+export const revokeWorkspaceInvitationInputSchema = z.object({
+  workspaceId: z.string().optional(),
+  invitationId: z.string().uuid("Invalid invitation ID"),
+});
+
+export const resendWorkspaceInvitationInputSchema = z.object({
+  workspaceId: z.string().optional(),
+  invitationId: z.string().uuid("Invalid invitation ID"),
+  origin: z.string().optional(),
+});
+
+export const acceptWorkspaceInvitationInputSchema = z.object({
+  inviteToken: z.string().optional(),
 });
 
 export const updateMemberRoleInputSchema = z.object({
   workspaceId: z.string().optional(),
   memberId: z.string().uuid("Invalid member ID"),
-  role: z.enum(["owner", "admin", "member"]),
+  role: z.enum(["owner", "admin", "member", "viewer"]),
 });
 
 export const removeWorkspaceMemberInputSchema = z.object({
@@ -119,10 +141,164 @@ export function generateInvitationToken(): { rawToken: string; tokenHash: string
 
 // Role hierarchy rank
 export const ROLE_HIERARCHY: Record<string, number> = {
+  viewer: 0,
   member: 1,
   admin: 2,
   owner: 3,
 };
+
+function resolveSafeAppOrigin(requestedOrigin?: string): string {
+  const parsedRequested = parseUrlSafe(requestedOrigin);
+  if (
+    parsedRequested &&
+    (parsedRequested.protocol === "https:" || parsedRequested.protocol === "http:")
+  ) {
+    return parsedRequested.origin;
+  }
+
+  const configuredOrigin =
+    getServerSecret("APP_URL") || getServerSecret("VITE_APP_URL");
+  const parsedConfigured = parseUrlSafe(configuredOrigin);
+  if (
+    parsedConfigured &&
+    (parsedConfigured.protocol === "https:" || parsedConfigured.protocol === "http:")
+  ) {
+    return parsedConfigured.origin;
+  }
+
+  try {
+    const getHeader = (globalThis as unknown as {
+      __silex_getRequestHeader?: (name: string) => string | undefined;
+    })?.__silex_getRequestHeader;
+    if (typeof getHeader === "function") {
+      const origin = getRequestOriginSafe({
+        headers: {
+          "x-forwarded-host": getHeader("x-forwarded-host"),
+          host: getHeader("host"),
+          "x-forwarded-proto": getHeader("x-forwarded-proto"),
+        },
+      });
+      if (origin) return origin;
+    }
+  } catch {
+    // Outside request context
+  }
+
+  return DEFAULT_APP_ORIGIN;
+}
+
+interface EmailDispatchResult {
+  emailSent: boolean;
+  deliveryMethod: "supabase_invite" | "supabase_magic_link" | "link_only";
+  notice: string;
+}
+
+async function dispatchWorkspaceInviteEmail(params: {
+  email: string;
+  rawToken: string;
+  workspaceId: string;
+  workspaceName: string;
+  role: string;
+  origin: string;
+}): Promise<EmailDispatchResult> {
+  const redirectTo = `${params.origin}/auth/callback?invite_token=${params.rawToken}`;
+
+  // Skip real external HTTP email dispatch inside Node unit test runner
+  if (
+    typeof process !== "undefined" &&
+    (process.env?.VITEST || process.env?.NODE_TEST_CONTEXT)
+  ) {
+    return {
+      emailSent: false,
+      deliveryMethod: "link_only",
+      notice: "Test runtime: shareable invitation link generated.",
+    };
+  }
+
+  const adminClient = createSupabaseAdminClient();
+  if (!adminClient) {
+    return {
+      emailSent: false,
+      deliveryMethod: "link_only",
+      notice:
+        "Invitation recorded. Set SUPABASE_SERVICE_ROLE_KEY to enable automated email delivery, or share the invite link directly.",
+    };
+  }
+
+  try {
+    const { error: inviteError } = await adminClient.auth.admin.inviteUserByEmail(
+      params.email,
+      {
+        redirectTo,
+        data: {
+          workspace_id: params.workspaceId,
+          workspace_name: params.workspaceName,
+          role: params.role,
+          invite_token: params.rawToken,
+        },
+      },
+    );
+
+    if (!inviteError) {
+      return {
+        emailSent: true,
+        deliveryMethod: "supabase_invite",
+        notice: `Invitation email sent to ${params.email}.`,
+      };
+    }
+
+    const errMsg = (inviteError.message || "").toLowerCase();
+    const alreadyExists =
+      errMsg.includes("already") ||
+      errMsg.includes("registered") ||
+      errMsg.includes("exists") ||
+      inviteError.status === 422;
+
+    if (alreadyExists) {
+      // Existing Supabase Auth user: send a magic link pointing to /auth/callback?invite_token=...
+      const { error: otpError } = await adminClient.auth.signInWithOtp({
+        email: params.email,
+        options: {
+          emailRedirectTo: redirectTo,
+          shouldCreateUser: false,
+          data: {
+            workspace_id: params.workspaceId,
+            workspace_name: params.workspaceName,
+            role: params.role,
+            invite_token: params.rawToken,
+          },
+        },
+      });
+
+      if (!otpError) {
+        return {
+          emailSent: true,
+          deliveryMethod: "supabase_magic_link",
+          notice: `Existing user notified via sign-in link sent to ${params.email}. They will also auto-join on next login.`,
+        };
+      }
+
+      return {
+        emailSent: false,
+        deliveryMethod: "link_only",
+        notice:
+          "Pending invitation saved. This user already has a SILEX account and will automatically join on their next login, or via the shareable link.",
+      };
+    }
+
+    return {
+      emailSent: false,
+      deliveryMethod: "link_only",
+      notice: `Pending invitation saved (email delivery deferred: ${inviteError.message}). Share the invitation link directly.`,
+    };
+  } catch (err) {
+    return {
+      emailSent: false,
+      deliveryMethod: "link_only",
+      notice: `Pending invitation saved (email dispatch failed: ${err instanceof Error ? err.message : "unknown error"}).`,
+    };
+  }
+}
 
 // ============================================================================
 // Server Functions
@@ -141,11 +317,12 @@ export const getWorkspaceSettingsFn = createServerFn({ method: "GET" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
-      throw new Error("Database client is uninitialized.");
+    const database = getDb();
+    if (!database) {
+      throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
     }
 
-    const wsRows = await db
+    const wsRows = await database
       .select({
         id: workspaces.id,
         name: workspaces.name,
@@ -166,7 +343,7 @@ export const getWorkspaceSettingsFn = createServerFn({ method: "GET" })
 
     const ws = wsRows[0];
 
-    const settingsRows = await db
+    const settingsRows = await database
       .select()
       .from(workspaceSettings)
       .where(eq(workspaceSettings.workspaceId, auth.workspaceId))
@@ -219,13 +396,14 @@ export const updateWorkspaceSettingsFn = createServerFn({ method: "POST" })
       requiredRole: "admin",
     });
 
-    if (!db) {
-      throw new Error("Database client is uninitialized.");
+    const database = getDb();
+    if (!database) {
+      throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
     }
 
     // If slug is provided and modified, check uniqueness across active workspaces
     if (data.slug && data.slug !== auth.workspace.slug) {
-      const slugConflict = await db
+      const slugConflict = await database
         .select({ id: workspaces.id })
         .from(workspaces)
         .where(
@@ -244,7 +422,7 @@ export const updateWorkspaceSettingsFn = createServerFn({ method: "POST" })
 
     const now = new Date();
 
-    const result = await db.transaction(async (tx) => {
+    const result = await database.transaction(async (tx) => {
       // 1. Update workspaces table if workspace metadata provided
       const wsUpdates: Record<string, unknown> = { updatedAt: now };
       if (data.name !== undefined) wsUpdates.name = data.name;
@@ -336,9 +514,124 @@ export const updateWorkspaceSettingsFn = createServerFn({ method: "POST" })
     };
   });
 
+async function loadMembersAndInvitesInternal(workspaceId?: string) {
+  const auth = await requireWorkspaceAccess({ workspaceId });
+
+  const database = getDb();
+  if (!database) {
+    throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
+  }
+
+  // Ensure workspace owner always has an active membership record
+  if (auth.workspace.ownerId) {
+    await database
+      .insert(workspaceMembers)
+      .values({
+        workspaceId: auth.workspaceId,
+        userId: auth.workspace.ownerId,
+        role: "owner",
+        status: "active",
+      })
+      .onConflictDoNothing();
+  }
+
+  const roster = await database
+    .select({
+      id: workspaceMembers.id,
+      workspaceId: workspaceMembers.workspaceId,
+      userId: workspaceMembers.userId,
+      role: workspaceMembers.role,
+      jobTitle: workspaceMembers.jobTitle,
+      status: workspaceMembers.status,
+      joinedAt: workspaceMembers.joinedAt,
+      createdAt: workspaceMembers.createdAt,
+      userName: users.fullName,
+      userEmail: users.email,
+      userAvatar: users.avatarUrl,
+    })
+    .from(workspaceMembers)
+    .innerJoin(users, eq(users.id, workspaceMembers.userId))
+    .where(
+      and(
+        eq(workspaceMembers.workspaceId, auth.workspaceId),
+        eq(workspaceMembers.status, "active"),
+      ),
+    )
+    .orderBy(desc(workspaceMembers.createdAt));
+
+  const inviteRows = await database
+    .select({
+      id: workspaceInvitations.id,
+      workspaceId: workspaceInvitations.workspaceId,
+      email: workspaceInvitations.email,
+      role: workspaceInvitations.role,
+      status: workspaceInvitations.status,
+      expiresAt: workspaceInvitations.expiresAt,
+      createdAt: workspaceInvitations.createdAt,
+      invitedByName: users.fullName,
+      invitedByEmail: users.email,
+    })
+    .from(workspaceInvitations)
+    .leftJoin(users, eq(users.id, workspaceInvitations.invitedByUserId))
+    .where(
+      and(
+        eq(workspaceInvitations.workspaceId, auth.workspaceId),
+        eq(workspaceInvitations.status, "pending"),
+      ),
+    )
+    .orderBy(desc(workspaceInvitations.createdAt));
+
+  const now = new Date();
+  const formattedInvites = inviteRows.map((inv) => {
+    const isExpired = inv.expiresAt <= now;
+    return {
+      id: inv.id,
+      workspaceId: inv.workspaceId,
+      email: inv.email,
+      role: inv.role,
+      status: isExpired ? "expired" : inv.status,
+      isExpired,
+      expiresAt: inv.expiresAt.toISOString(),
+      createdAt: inv.createdAt.toISOString(),
+      invitedByName: inv.invitedByName || inv.invitedByEmail || "Workspace Admin",
+    };
+  });
+
+  // Sort members with owners first, then admins, then members, then viewers
+  const sortedRoster = [...roster].sort((a, b) => {
+    const rankA = ROLE_HIERARCHY[a.role] ?? 1;
+    const rankB = ROLE_HIERARCHY[b.role] ?? 1;
+    if (rankA !== rankB) return rankB - rankA;
+    return a.createdAt.getTime() - b.createdAt.getTime();
+  });
+
+  return {
+    members: sortedRoster.map((m) => ({
+      id: m.id,
+      workspaceId: m.workspaceId,
+      userId: m.userId,
+      role: m.role,
+      jobTitle: m.jobTitle,
+      status: m.status,
+      joinedAt: m.joinedAt.toISOString(),
+      createdAt: m.createdAt.toISOString(),
+      user: {
+        id: m.userId,
+        fullName: m.userName,
+        email: m.userEmail,
+        avatarUrl: m.userAvatar,
+      },
+    })),
+    invitations: formattedInvites,
+    totalCount: sortedRoster.length,
+    pendingInvitesCount: formattedInvites.filter((i) => !i.isExpired).length,
+    userRole: auth.memberRole,
+  };
+}
+
 /**
  * Server Function: getWorkspaceMembersFn
- * Returns the active workspace member roster with safe identity fields.
+ * Returns the active workspace member roster and pending invitations with safe identity fields.
  */
 export const getWorkspaceMembersFn = createServerFn({ method: "GET" })
   .validator((data?: unknown) => getWorkspaceMembersInputSchema.parse(data ?? {}))
@@ -347,65 +640,168 @@ export const getWorkspaceMembersFn = createServerFn({ method: "GET" })
       throw new Error("[SILEX Security Guard] Execution prohibited in browser context.");
     }
 
-    const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
-
-    if (!db) {
-      throw new Error("Database client is uninitialized.");
-    }
-
-    const roster = await db
-      .select({
-        id: workspaceMembers.id,
-        workspaceId: workspaceMembers.workspaceId,
-        userId: workspaceMembers.userId,
-        role: workspaceMembers.role,
-        jobTitle: workspaceMembers.jobTitle,
-        status: workspaceMembers.status,
-        joinedAt: workspaceMembers.joinedAt,
-        createdAt: workspaceMembers.createdAt,
-        userName: users.fullName,
-        userEmail: users.email,
-        userAvatar: users.avatarUrl,
-      })
-      .from(workspaceMembers)
-      .innerJoin(users, eq(users.id, workspaceMembers.userId))
-      .where(
-        and(
-          eq(workspaceMembers.workspaceId, auth.workspaceId),
-          eq(workspaceMembers.status, "active"),
-        ),
-      )
-      .orderBy(desc(workspaceMembers.createdAt));
-
-    return {
-      members: roster.map((m) => ({
-        id: m.id,
-        workspaceId: m.workspaceId,
-        userId: m.userId,
-        role: m.role,
-        jobTitle: m.jobTitle,
-        status: m.status,
-        joinedAt: m.joinedAt.toISOString(),
-        createdAt: m.createdAt.toISOString(),
-        user: {
-          id: m.userId,
-          fullName: m.userName,
-          email: m.userEmail,
-          avatarUrl: m.userAvatar,
-        },
-      })),
-      totalCount: roster.length,
-    };
+    return await loadMembersAndInvitesInternal(data?.workspaceId);
   });
 
 /**
+ * Server Function: getWorkspaceMembersAndInvitesFn
+ * Explicit alias returning active workspace members and pending invitations.
+ */
+export const getWorkspaceMembersAndInvitesFn = createServerFn({ method: "GET" })
+  .validator((data?: unknown) => getWorkspaceMembersInputSchema.parse(data ?? {}))
+  .handler(async ({ data }) => {
+    if (typeof window !== "undefined") {
+      throw new Error("[SILEX Security Guard] Execution prohibited in browser context.");
+    }
+
+    return await loadMembersAndInvitesInternal(data?.workspaceId);
+  });
+
+async function inviteWorkspaceMemberInternal(data: z.infer<typeof createWorkspaceInvitationInputSchema>) {
+  const auth = await requireWorkspaceAccess({
+    workspaceId: data.workspaceId,
+    requiredRole: "admin",
+  });
+
+  const database = getDb();
+  if (!database) {
+    throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
+  }
+
+  const normalizedEmail = data.email.toLowerCase();
+
+  // 1. Check if user is already an active member of this workspace
+  const existingMember = await database
+    .select({ id: workspaceMembers.id })
+    .from(workspaceMembers)
+    .innerJoin(users, eq(users.id, workspaceMembers.userId))
+    .where(
+      and(
+        eq(workspaceMembers.workspaceId, auth.workspaceId),
+        sql`lower(${users.email}) = ${normalizedEmail}`,
+        eq(workspaceMembers.status, "active"),
+      ),
+    )
+    .limit(1);
+
+  if (existingMember.length > 0) {
+    throw new Error("MEMBER_ALREADY_EXISTS: User is already an active member of this workspace.");
+  }
+
+  // 2. Check if a non-expired pending invitation already exists for this email
+  const now = new Date();
+  const pendingInvites = await database
+    .select({ id: workspaceInvitations.id, expiresAt: workspaceInvitations.expiresAt })
+    .from(workspaceInvitations)
+    .where(
+      and(
+        eq(workspaceInvitations.workspaceId, auth.workspaceId),
+        sql`lower(${workspaceInvitations.email}) = ${normalizedEmail}`,
+        eq(workspaceInvitations.status, "pending"),
+      ),
+    );
+
+  const activePending = pendingInvites.find((inv) => inv.expiresAt > now);
+  if (activePending) {
+    throw new Error(
+      "INVITATION_ALREADY_EXISTS: A pending invitation has already been issued to this email.",
+    );
+  }
+
+  // Mark any expired prior pending invitations for this email as revoked
+  for (const expiredInv of pendingInvites) {
+    if (expiredInv.expiresAt <= now) {
+      await database
+        .update(workspaceInvitations)
+        .set({ status: "revoked" })
+        .where(eq(workspaceInvitations.id, expiredInv.id));
+    }
+  }
+
+  // 3. Cryptographic token generation: raw high-entropy token + SHA-256 hash
+  const { rawToken, tokenHash } = generateInvitationToken();
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7-day expiration
+
+  const [invite] = await database
+    .insert(workspaceInvitations)
+    .values({
+      workspaceId: auth.workspaceId,
+      email: normalizedEmail,
+      role: data.role,
+      tokenHash,
+      invitedByUserId: auth.userId,
+      status: "pending",
+      expiresAt,
+    })
+    .returning();
+
+  // 4. Dispatch email via Supabase Auth Admin (inviteUserByEmail or magic-link fallback)
+  const safeOrigin = resolveSafeAppOrigin(data.origin);
+  const emailResult = await dispatchWorkspaceInviteEmail({
+    email: normalizedEmail,
+    rawToken,
+    workspaceId: auth.workspaceId,
+    workspaceName: auth.workspace.name,
+    role: data.role,
+    origin: safeOrigin,
+  });
+
+  return {
+    invitation: {
+      id: invite.id,
+      workspaceId: invite.workspaceId,
+      email: invite.email,
+      role: invite.role,
+      status: invite.status,
+      expiresAt: invite.expiresAt.toISOString(),
+      createdAt: invite.createdAt.toISOString(),
+    },
+    rawToken,
+    invitationLink: `/auth?invitation=${rawToken}`,
+    callbackLink: `/auth/callback?invite_token=${rawToken}`,
+    emailSent: emailResult.emailSent,
+    deliveryMethod: emailResult.deliveryMethod,
+    emailNotice: emailResult.notice,
+  };
+}
+
+/**
  * Server Function: createWorkspaceInvitationFn
- * Generates a high-entropy, cryptographically secure shareable invitation token.
- * Stores only the SHA-256 hash. Zero external email dependencies ($0 cost).
+ * Generates a cryptographically secure invitation token, stores its SHA-256 hash,
+ * and sends an email invite via Supabase Auth Admin (with graceful link fallback).
  * Requires "admin" or "owner" role.
  */
 export const createWorkspaceInvitationFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => createWorkspaceInvitationInputSchema.parse(data))
+  .handler(async ({ data }) => {
+    if (typeof window !== "undefined") {
+      throw new Error("[SILEX Security Guard] Execution prohibited in browser context.");
+    }
+
+    return await inviteWorkspaceMemberInternal(data);
+  });
+
+/**
+ * Server Function: inviteWorkspaceMemberFn
+ * Invites a collaborator by email & role using Supabase Auth Admin email dispatch + DB tracking.
+ */
+export const inviteWorkspaceMemberFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => createWorkspaceInvitationInputSchema.parse(data))
+  .handler(async ({ data }) => {
+    if (typeof window !== "undefined") {
+      throw new Error("[SILEX Security Guard] Execution prohibited in browser context.");
+    }
+
+    return await inviteWorkspaceMemberInternal(data);
+  });
+
+/**
+ * Server Function: revokeWorkspaceInvitationFn
+ * Revokes a pending email invitation for the active workspace.
+ * Requires "admin" or "owner" role.
+ */
+export const revokeWorkspaceInvitationFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => revokeWorkspaceInvitationInputSchema.parse(data))
   .handler(async ({ data }) => {
     if (typeof window !== "undefined") {
       throw new Error("[SILEX Security Guard] Execution prohibited in browser context.");
@@ -416,79 +812,240 @@ export const createWorkspaceInvitationFn = createServerFn({ method: "POST" })
       requiredRole: "admin",
     });
 
-    if (!db) {
-      throw new Error("Database client is uninitialized.");
+    const database = getDb();
+    if (!database) {
+      throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
     }
 
-    const normalizedEmail = data.email.toLowerCase();
-
-    // 1. Check if user is already an active member of this workspace
-    const existingMember = await db
-      .select({ id: workspaceMembers.id })
-      .from(workspaceMembers)
-      .innerJoin(users, eq(users.id, workspaceMembers.userId))
+    const [updated] = await database
+      .update(workspaceInvitations)
+      .set({ status: "revoked" })
       .where(
         and(
-          eq(workspaceMembers.workspaceId, auth.workspaceId),
-          eq(users.email, normalizedEmail),
-          eq(workspaceMembers.status, "active"),
-        ),
-      )
-      .limit(1);
-
-    if (existingMember.length > 0) {
-      throw new Error("MEMBER_ALREADY_EXISTS: User is already an active member of this workspace.");
-    }
-
-    // 2. Check if a non-expired pending invitation already exists for this email
-    const pendingInvite = await db
-      .select({ id: workspaceInvitations.id, expiresAt: workspaceInvitations.expiresAt })
-      .from(workspaceInvitations)
-      .where(
-        and(
+          eq(workspaceInvitations.id, data.invitationId),
           eq(workspaceInvitations.workspaceId, auth.workspaceId),
-          eq(workspaceInvitations.email, normalizedEmail),
           eq(workspaceInvitations.status, "pending"),
         ),
       )
-      .limit(1);
+      .returning({ id: workspaceInvitations.id });
 
-    const now = new Date();
-    if (pendingInvite.length > 0 && pendingInvite[0].expiresAt > now) {
-      throw new Error(
-        "INVITATION_ALREADY_EXISTS: A pending invitation has already been issued to this email.",
-      );
+    if (!updated) {
+      throw new Error("INVITATION_NOT_FOUND: Pending invitation not found or already resolved.");
     }
 
-    // 3. Cryptographic token generation: raw high-entropy token + SHA-256 hash
-    const { rawToken, tokenHash } = generateInvitationToken();
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7-day expiration
+    return {
+      success: true,
+      invitationId: updated.id,
+      status: "revoked" as const,
+    };
+  });
 
-    const [invite] = await db
-      .insert(workspaceInvitations)
-      .values({
-        workspaceId: auth.workspaceId,
-        email: normalizedEmail,
-        role: data.role,
-        tokenHash: tokenHash,
-        invitedByUserId: auth.userId,
+/**
+ * Server Function: resendWorkspaceInvitationFn
+ * Rotates token & extends expiration for a pending/expired invitation and re-dispatches email.
+ * Requires "admin" or "owner" role.
+ */
+export const resendWorkspaceInvitationFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => resendWorkspaceInvitationInputSchema.parse(data))
+  .handler(async ({ data }) => {
+    if (typeof window !== "undefined") {
+      throw new Error("[SILEX Security Guard] Execution prohibited in browser context.");
+    }
+
+    const auth = await requireWorkspaceAccess({
+      workspaceId: data.workspaceId,
+      requiredRole: "admin",
+    });
+
+    const database = getDb();
+    if (!database) {
+      throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
+    }
+
+    const existingRows = await database
+      .select()
+      .from(workspaceInvitations)
+      .where(
+        and(
+          eq(workspaceInvitations.id, data.invitationId),
+          eq(workspaceInvitations.workspaceId, auth.workspaceId),
+        ),
+      )
+      .limit(1);
+
+    if (existingRows.length === 0) {
+      throw new Error("INVITATION_NOT_FOUND: Invitation not found in this workspace.");
+    }
+
+    const existing = existingRows[0];
+    if (existing.status === "accepted" || existing.status === "revoked") {
+      throw new Error(`INVITATION_IMMUTABLE: Cannot resend an ${existing.status} invitation.`);
+    }
+
+    const { rawToken, tokenHash } = generateInvitationToken();
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+    const [updated] = await database
+      .update(workspaceInvitations)
+      .set({
+        tokenHash,
+        expiresAt,
         status: "pending",
-        expiresAt: expiresAt,
       })
+      .where(
+        and(
+          eq(workspaceInvitations.id, existing.id),
+          eq(workspaceInvitations.workspaceId, auth.workspaceId),
+        ),
+      )
       .returning();
+
+    const safeOrigin = resolveSafeAppOrigin(data.origin);
+    const emailResult = await dispatchWorkspaceInviteEmail({
+      email: updated.email,
+      rawToken,
+      workspaceId: auth.workspaceId,
+      workspaceName: auth.workspace.name,
+      role: updated.role,
+      origin: safeOrigin,
+    });
 
     return {
       invitation: {
-        id: invite.id,
-        workspaceId: invite.workspaceId,
-        email: invite.email,
-        role: invite.role,
-        status: invite.status,
-        expiresAt: invite.expiresAt.toISOString(),
-        createdAt: invite.createdAt.toISOString(),
+        id: updated.id,
+        workspaceId: updated.workspaceId,
+        email: updated.email,
+        role: updated.role,
+        status: updated.status,
+        expiresAt: updated.expiresAt.toISOString(),
+        createdAt: updated.createdAt.toISOString(),
       },
       rawToken,
       invitationLink: `/auth?invitation=${rawToken}`,
+      callbackLink: `/auth/callback?invite_token=${rawToken}`,
+      emailSent: emailResult.emailSent,
+      deliveryMethod: emailResult.deliveryMethod,
+      emailNotice: emailResult.notice,
+    };
+  });
+
+/**
+ * Server Function: acceptWorkspaceInvitationFn
+ * Accepts a pending invitation by token (if supplied) and/or matching authenticated user email.
+ * Adds the user to `workspace_members` with the invited role and marks the invitation `accepted`.
+ */
+export const acceptWorkspaceInvitationFn = createServerFn({ method: "POST" })
+  .validator((data?: unknown) => acceptWorkspaceInvitationInputSchema.parse(data ?? {}))
+  .handler(async ({ data }) => {
+    if (typeof window !== "undefined") {
+      throw new Error("[SILEX Security Guard] Execution prohibited in browser context.");
+    }
+
+    const auth = await getServerAuthContext();
+    const database = getDb();
+    if (!database) {
+      throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
+    }
+
+    const normalizedEmail = (auth.authUser.email || auth.appUser.email || "").trim().toLowerCase();
+    const now = new Date();
+    const acceptedWorkspaces: Array<{ workspaceId: string; role: string }> = [];
+
+    await database.transaction(async (tx) => {
+      // 1. Check explicit invite token if supplied
+      if (data?.inviteToken && data.inviteToken.trim().length > 0) {
+        const tokenHash = hashInvitationToken(data.inviteToken.trim());
+        const tokenMatches = await tx
+          .select()
+          .from(workspaceInvitations)
+          .where(
+            and(
+              eq(workspaceInvitations.tokenHash, tokenHash),
+              eq(workspaceInvitations.status, "pending"),
+              gt(workspaceInvitations.expiresAt, now),
+            ),
+          )
+          .limit(1);
+
+        if (tokenMatches.length > 0) {
+          const invite = tokenMatches[0];
+          // Ensure token matches user's email when email is known
+          if (!normalizedEmail || invite.email.toLowerCase() === normalizedEmail) {
+            await tx
+              .insert(workspaceMembers)
+              .values({
+                workspaceId: invite.workspaceId,
+                userId: auth.userId,
+                role: invite.role,
+                status: "active",
+                joinedAt: now,
+              })
+              .onConflictDoUpdate({
+                target: [workspaceMembers.workspaceId, workspaceMembers.userId],
+                set: {
+                  role: invite.role,
+                  status: "active",
+                  updatedAt: now,
+                },
+              });
+
+            await tx
+              .update(workspaceInvitations)
+              .set({ status: "accepted" })
+              .where(eq(workspaceInvitations.id, invite.id));
+
+            acceptedWorkspaces.push({ workspaceId: invite.workspaceId, role: invite.role });
+          }
+        }
+      }
+
+      // 2. Also auto-accept any pending invitations matching user's email
+      if (normalizedEmail) {
+        const emailMatches = await tx
+          .select()
+          .from(workspaceInvitations)
+          .where(
+            and(
+              sql`lower(${workspaceInvitations.email}) = ${normalizedEmail}`,
+              eq(workspaceInvitations.status, "pending"),
+              gt(workspaceInvitations.expiresAt, now),
+            ),
+          );
+
+        for (const invite of emailMatches) {
+          await tx
+            .insert(workspaceMembers)
+            .values({
+              workspaceId: invite.workspaceId,
+              userId: auth.userId,
+              role: invite.role,
+              status: "active",
+              joinedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: [workspaceMembers.workspaceId, workspaceMembers.userId],
+              set: {
+                role: invite.role,
+                status: "active",
+                updatedAt: now,
+              },
+            });
+
+          await tx
+            .update(workspaceInvitations)
+            .set({ status: "accepted" })
+            .where(eq(workspaceInvitations.id, invite.id));
+
+          if (!acceptedWorkspaces.some((w) => w.workspaceId === invite.workspaceId)) {
+            acceptedWorkspaces.push({ workspaceId: invite.workspaceId, role: invite.role });
+          }
+        }
+      }
+    });
+
+    return {
+      acceptedCount: acceptedWorkspaces.length,
+      acceptedWorkspaces,
     };
   });
 
@@ -510,12 +1067,13 @@ export const updateMemberRoleFn = createServerFn({ method: "POST" })
       requiredRole: "admin",
     });
 
-    if (!db) {
-      throw new Error("Database client is uninitialized.");
+    const database = getDb();
+    if (!database) {
+      throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
     }
 
     // 1. Verify target member belongs to this workspace
-    const targetRows = await db
+    const targetRows = await database
       .select({
         id: workspaceMembers.id,
         userId: workspaceMembers.userId,
@@ -557,7 +1115,7 @@ export const updateMemberRoleFn = createServerFn({ method: "POST" })
 
     // Invariant C: Final-owner protection (cannot demote the last remaining owner)
     if (target.role === "owner" && data.role !== "owner") {
-      const [ownerCountResult] = await db
+      const [ownerCountResult] = await database
         .select({ total: count() })
         .from(workspaceMembers)
         .where(
@@ -577,7 +1135,7 @@ export const updateMemberRoleFn = createServerFn({ method: "POST" })
     }
 
     // 2. Perform role update
-    const [updated] = await db
+    const [updated] = await database
       .update(workspaceMembers)
       .set({
         role: data.role,
@@ -617,12 +1175,13 @@ export const removeWorkspaceMemberFn = createServerFn({ method: "POST" })
       requiredRole: "admin",
     });
 
-    if (!db) {
-      throw new Error("Database client is uninitialized.");
+    const database = getDb();
+    if (!database) {
+      throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
     }
 
     // 1. Verify target member belongs to this workspace
-    const targetRows = await db
+    const targetRows = await database
       .select({
         id: workspaceMembers.id,
         userId: workspaceMembers.userId,
@@ -660,7 +1219,7 @@ export const removeWorkspaceMemberFn = createServerFn({ method: "POST" })
 
     // Invariant B: Final-owner protection (cannot remove final owner, even self)
     if (target.role === "owner") {
-      const [ownerCountResult] = await db
+      const [ownerCountResult] = await database
         .select({ total: count() })
         .from(workspaceMembers)
         .where(
@@ -680,7 +1239,7 @@ export const removeWorkspaceMemberFn = createServerFn({ method: "POST" })
     }
 
     // 2. Soft-deactivate per schema semantics
-    await db
+    await database
       .update(workspaceMembers)
       .set({
         status: "deactivated",

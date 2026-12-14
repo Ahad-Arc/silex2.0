@@ -3,6 +3,12 @@
   "name": "silex-zenith-suite",
   "main": "./.output/server/index.mjs",
   "compatibility_date": "2024-09-26",
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "f179807e2dd7440f9ce69d0000a11b5a"
+    }
+  ],
   "triggers": {
     "crons": ["*/5 * * * *"]
   }

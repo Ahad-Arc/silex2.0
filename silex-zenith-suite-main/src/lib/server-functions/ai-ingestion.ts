@@ -9,7 +9,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { eq, and, isNull } from "drizzle-orm";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
-import { db } from "@/db";
+import { db, getDb } from "@/db";
 import { documents, tasks, clientNotes, clients, aiMemory } from "@/db/schema";
 import {
   getAIProvider,
@@ -51,7 +51,7 @@ export const indexDocumentFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -169,7 +169,7 @@ export const indexTaskFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -290,7 +290,7 @@ export const indexClientNoteFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -413,7 +413,7 @@ export const reindexWorkspaceMemoryFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 

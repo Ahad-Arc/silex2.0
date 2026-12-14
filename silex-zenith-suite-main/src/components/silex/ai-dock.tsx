@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Sparkles, X, Paperclip, Wand2, FileText, Mail, Users, ArrowUp, Loader2, RotateCcw, Plus, Database, Cpu } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { cleanErrorMessage } from "@/lib/error-utils";
 import { queryZenithFn } from "@/lib/server-functions/zenith";
 
 const SUGGESTIONS = [
@@ -82,12 +83,16 @@ export function AiDock() {
         },
       ]);
       setStatusMessage("Ready");
-    } catch {
+    } catch (err) {
+      const msg = cleanErrorMessage(
+        err,
+        "Zenith is temporarily unavailable. Please check your network connection or server authorization.",
+      );
       setMessages((m) => [
         ...m,
         {
           role: "assistant",
-          text: "Zenith is temporarily unavailable. Please check your network connection or server authorization.",
+          text: msg,
           isError: true,
         },
       ]);

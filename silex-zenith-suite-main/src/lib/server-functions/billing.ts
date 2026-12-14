@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { db } from "@/db";
+import { db, getDb } from "@/db";
 import {
   workspaces,
   workspaceMembers,
@@ -10,6 +10,7 @@ import {
   projects,
 } from "@/db/schema";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
+import { getServerSecret } from "@/lib/server-env";
 import { eq, and, isNull, sql, count } from "drizzle-orm";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
@@ -189,7 +190,7 @@ export const getBillingOverviewFn = createServerFn({ method: "GET" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client uninitialized.");
     }
 
@@ -284,7 +285,7 @@ export const createCheckoutSessionFn = createServerFn({ method: "POST" })
       requiredRole: "admin",
     });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client uninitialized.");
     }
 
@@ -296,20 +297,22 @@ export const createCheckoutSessionFn = createServerFn({ method: "POST" })
     // Student-friendly, $0-cost implementation:
     // If STRIPE_SECRET_KEY is configured in production, we can generate a real Stripe Checkout Session URL.
     // In local development or zero-SaaS mode, we persist the subscription and update the workspace planTier directly.
-    const isStripeConfigured = !!process.env.STRIPE_SECRET_KEY;
+    const stripeSecretKey = getServerSecret("STRIPE_SECRET_KEY");
+    const isStripeConfigured = !!stripeSecretKey;
 
     if (isStripeConfigured && !process.env.VITEST && !process.env.NODE_TEST_CONTEXT) {
       try {
         // Production Stripe API call
+        const appUrl = getServerSecret("APP_URL") || getServerSecret("VITE_APP_URL") || "https://silex.app";
         const stripeRes = await fetch("https://api.stripe.com/v1/checkout/sessions", {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`,
+            Authorization: `Bearer ${stripeSecretKey}`,
             "Content-Type": "application/x-www-form-urlencoded",
           },
           body: new URLSearchParams({
-            success_url: `${process.env.APP_URL || "https://silex.app"}/app/settings?tab=billing&session_id={CHECKOUT_SESSION_ID}`,
-            cancel_url: `${process.env.APP_URL || "https://silex.app"}/app/settings?tab=billing`,
+            success_url: `${appUrl}/app/settings?tab=billing&session_id={CHECKOUT_SESSION_ID}`,
+            cancel_url: `${appUrl}/app/settings?tab=billing`,
             mode: "subscription",
             "client_reference_id": auth.workspaceId,
             "customer_email": auth.appUser.email,
@@ -398,7 +401,7 @@ export const cancelSubscriptionFn = createServerFn({ method: "POST" })
       requiredRole: "admin",
     });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client uninitialized.");
     }
 
@@ -449,7 +452,7 @@ export const resumeSubscriptionFn = createServerFn({ method: "POST" })
       requiredRole: "admin",
     });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client uninitialized.");
     }
 
@@ -494,12 +497,12 @@ export const handleStripeWebhookFn = createServerFn({ method: "POST" })
       );
     }
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client uninitialized.");
     }
 
     // Verify webhook signature if secret configured
-    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    const webhookSecret = getServerSecret("STRIPE_WEBHOOK_SECRET");
     if (webhookSecret && data.signature) {
       const isValid = verifyStripeSignature(
         JSON.stringify(data.payload),

@@ -14,7 +14,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { eq, and, isNull, desc, gte, lte } from "drizzle-orm";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
-import { db } from "@/db";
+import { db, getDb } from "@/db";
 import { expenses, projects, users } from "@/db/schema";
 
 // ============================================================================
@@ -84,7 +84,7 @@ export const getExpensesFn = createServerFn({ method: "GET" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -188,7 +188,7 @@ export const createExpenseFn = createServerFn({ method: "POST" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -255,7 +255,7 @@ export const deleteExpenseFn = createServerFn({ method: "POST" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 

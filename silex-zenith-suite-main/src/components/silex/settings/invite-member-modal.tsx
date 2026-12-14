@@ -15,12 +15,13 @@ import {
   Copy,
   Check,
   Mail,
-  Shield,
   Clock,
   Sparkles,
   AlertCircle,
+  Send,
 } from "lucide-react";
-import { createWorkspaceInvitationFn } from "@/lib/server-functions/workspaces";
+import { inviteWorkspaceMemberFn } from "@/lib/server-functions/workspaces";
+import { cleanErrorMessage } from "@/lib/error-utils";
 
 export interface InviteMemberModalProps {
   open: boolean;
@@ -28,18 +29,42 @@ export interface InviteMemberModalProps {
   onInviteCreated?: () => void;
 }
 
+const ROLE_OPTIONS: Array<{
+  id: "admin" | "member" | "viewer";
+  label: string;
+  description: string;
+}> = [
+  {
+    id: "admin",
+    label: "Admin",
+    description: "Can manage team members, workspace settings, billing, and branding.",
+  },
+  {
+    id: "member",
+    label: "Member",
+    description: "Full collaboration access to clients, projects, tasks, documents, and invoices.",
+  },
+  {
+    id: "viewer",
+    label: "Viewer",
+    description: "Read-only visibility into projects, documents, and workspace reports.",
+  },
+];
+
 export function InviteMemberModal({
   open,
   onOpenChange,
   onInviteCreated,
 }: InviteMemberModalProps) {
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<"admin" | "member">("member");
+  const [role, setRole] = useState<"admin" | "member" | "viewer">("member");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Success view state
   const [invitationLink, setInvitationLink] = useState<string | null>(null);
+  const [emailSent, setEmailSent] = useState<boolean>(false);
+  const [emailNotice, setEmailNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const resetForm = () => {
@@ -47,6 +72,8 @@ export function InviteMemberModal({
     setRole("member");
     setError(null);
     setInvitationLink(null);
+    setEmailSent(false);
+    setEmailNotice(null);
     setCopied(false);
   };
 
@@ -69,27 +96,29 @@ export function InviteMemberModal({
 
     setIsSubmitting(true);
     try {
-      const res = await createWorkspaceInvitationFn({
+      const origin = typeof window !== "undefined" ? window.location.origin : "https://silex.app";
+      const res = await inviteWorkspaceMemberFn({
         data: {
           email: trimmedEmail,
           role,
+          origin,
         },
       });
 
-      // Construct complete shareable link (works in development or production)
-      const origin = typeof window !== "undefined" ? window.location.origin : "https://silex.app";
       const fullLink = `${origin}${res.invitationLink}`;
       setInvitationLink(fullLink);
+      setEmailSent(Boolean(res.emailSent));
+      setEmailNotice(res.emailNotice || null);
 
-      toast.success("Invitation generated", {
-        description: `Invitation link created for ${trimmedEmail}.`,
+      toast.success(res.emailSent ? "Invitation email sent" : "Invitation created", {
+        description: res.emailNotice || `Invitation ready for ${trimmedEmail}.`,
       });
 
       if (onInviteCreated) {
         onInviteCreated();
       }
-    } catch (err: any) {
-      const msg = err?.message || "Failed to create invitation.";
+    } catch (err: unknown) {
+      const msg = cleanErrorMessage(err, "Failed to send invitation.");
       if (msg.includes("MEMBER_ALREADY_EXISTS")) {
         setError("This user is already an active member of this workspace.");
       } else if (msg.includes("INVITATION_ALREADY_EXISTS")) {
@@ -120,14 +149,14 @@ export function InviteMemberModal({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-[480px] bg-card/95 backdrop-blur-2xl border-border/70 rounded-3xl p-6 shadow-2xl">
+      <DialogContent className="sm:max-w-[500px] bg-card/95 backdrop-blur-2xl border-border/70 rounded-3xl p-6 shadow-2xl">
         <DialogHeader className="space-y-1.5 pb-2">
           <div className="flex items-center gap-2 text-violet">
             <UserPlus className="h-5 w-5" />
-            <DialogTitle className="text-xl font-display">Invite Teammate</DialogTitle>
+            <DialogTitle className="text-xl font-display">Invite Member</DialogTitle>
           </div>
           <DialogDescription className="text-[12.5px] text-muted-foreground">
-            Generate a secure, single-use invitation link to onboard a new collaborator to this workspace.
+            Invite a collaborator by email and assign their workspace role. They will receive an email invite and also auto-join upon login.
           </DialogDescription>
         </DialogHeader>
 
@@ -142,7 +171,7 @@ export function InviteMemberModal({
           <form onSubmit={handleSubmit} className="space-y-4 pt-2">
             {/* Email Field */}
             <div className="space-y-1.5">
-              <label className="text-[12.5px] font-medium block">Teammate Email</label>
+              <label className="text-[12.5px] font-medium block">Email Address</label>
               <div className="flex items-center gap-2 rounded-xl border border-border bg-background px-3 py-2 focus-within:border-violet/60 transition">
                 <Mail className="h-4 w-4 text-muted-foreground shrink-0" />
                 <input
@@ -150,59 +179,45 @@ export function InviteMemberModal({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   disabled={isSubmitting}
-                  placeholder="colleague@example.com"
+                  placeholder="colleague@company.com"
                   required
                   className="flex-1 bg-transparent outline-none text-[13px] min-w-0"
                 />
               </div>
             </div>
 
-            {/* Role Select */}
+            {/* Role Selector */}
             <div className="space-y-1.5">
-              <label className="text-[12.5px] font-medium block">Assigned Role</label>
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => setRole("member")}
-                  className={`p-3 rounded-2xl border text-left transition ${
-                    role === "member"
-                      ? "border-violet bg-violet/10 text-foreground"
-                      : "border-border/60 bg-background/50 text-muted-foreground hover:bg-muted/40"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[13px] font-medium">Member</span>
-                    {role === "member" && <Check className="h-4 w-4 text-violet" />}
-                  </div>
-                  <p className="text-[11.5px] text-muted-foreground mt-1">
-                    Standard access to projects, tasks, CRM, and documents.
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setRole("admin")}
-                  className={`p-3 rounded-2xl border text-left transition ${
-                    role === "admin"
-                      ? "border-violet bg-violet/10 text-foreground"
-                      : "border-border/60 bg-background/50 text-muted-foreground hover:bg-muted/40"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[13px] font-medium">Admin</span>
-                    {role === "admin" && <Check className="h-4 w-4 text-violet" />}
-                  </div>
-                  <p className="text-[11.5px] text-muted-foreground mt-1">
-                    Can manage team members, workspace settings, and branding.
-                  </p>
-                </button>
+              <label className="text-[12.5px] font-medium block">Role</label>
+              <div className="grid grid-cols-1 gap-2">
+                {ROLE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => setRole(opt.id)}
+                    className={`p-3 rounded-2xl border text-left transition ${
+                      role === opt.id
+                        ? "border-violet bg-violet/10 text-foreground"
+                        : "border-border/60 bg-background/50 text-muted-foreground hover:bg-muted/40"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[13px] font-medium text-foreground">{opt.label}</span>
+                      {role === opt.id && <Check className="h-4 w-4 text-violet" />}
+                    </div>
+                    <p className="text-[11.5px] text-muted-foreground mt-0.5">
+                      {opt.description}
+                    </p>
+                  </button>
+                ))}
               </div>
             </div>
 
             <div className="p-3 rounded-2xl border border-border/50 bg-card/40 flex items-start gap-2.5">
               <Clock className="h-4 w-4 text-violet shrink-0 mt-0.5" />
               <p className="text-[11.5px] text-muted-foreground">
-                Invitations expire automatically after 7 days. Once created, you will receive a single-use shareable link.
+                Invitations remain active for 7 days. Matching accounts automatically gain workspace access when signing in.
               </p>
             </div>
 
@@ -224,27 +239,37 @@ export function InviteMemberModal({
                 {isSubmitting ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Generating Link…
+                    Sending Invitation…
                   </>
                 ) : (
                   <>
-                    <UserPlus className="mr-2 h-4 w-4" />
-                    Generate Invitation Link
+                    <Send className="mr-2 h-4 w-4" />
+                    Send Invitation
                   </>
                 )}
               </Button>
             </DialogFooter>
           </form>
         ) : (
-          /* Link Generated Success View */
+          /* Invitation Sent / Created Success View */
           <div className="space-y-4 pt-2">
-            <div className="p-3.5 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-[12.5px] flex items-center gap-2.5">
-              <Check className="h-4 w-4 text-emerald-400 shrink-0" />
-              <span>Invitation created for <strong>{email}</strong> ({role.toUpperCase()})</span>
+            <div className="p-3.5 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-[12.5px] flex items-start gap-2.5">
+              <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-medium">
+                  {emailSent ? "Email invitation dispatched" : "Pending invitation created"} for{" "}
+                  <strong>{email}</strong> ({role.toUpperCase()})
+                </div>
+                {emailNotice && (
+                  <p className="text-[11.5px] opacity-90 mt-0.5">{emailNotice}</p>
+                )}
+              </div>
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[12px] font-medium text-muted-foreground">Shareable Invitation Link</label>
+              <label className="text-[12px] font-medium text-muted-foreground">
+                Direct Invitation Link
+              </label>
               <div className="flex items-center gap-2 p-2.5 rounded-xl border border-border bg-background focus-within:border-violet/60 transition">
                 <input
                   type="text"
@@ -275,10 +300,10 @@ export function InviteMemberModal({
             <div className="p-3 rounded-2xl border border-border/50 bg-card/40 text-[11.5px] text-muted-foreground space-y-1">
               <div className="font-medium text-foreground flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-violet" />
-                Zero-Cost Workflow ($0 Student Setup)
+                Seamless Onboarding
               </div>
               <p>
-                Share this link directly via Slack, WhatsApp, or chat. When your teammate opens it, they will be prompted to sign up or log in to join your workspace.
+                Your collaborator can click the email link or open the direct link above. Even if they log in directly with <strong>{email}</strong>, they will automatically join this workspace.
               </p>
             </div>
 

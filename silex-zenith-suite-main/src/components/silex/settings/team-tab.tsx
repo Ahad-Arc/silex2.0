@@ -1,18 +1,19 @@
 import React, { useState, useEffect } from "react";
 import { toast } from "sonner";
 import {
-  Users,
-  UserPlus,
+  Plus,
   Loader2,
   Crown,
   Shield,
   User,
-  MoreHorizontal,
+  Eye,
   Trash2,
   AlertCircle,
-  Calendar,
   Briefcase,
-  Check,
+  Mail,
+  Clock,
+  RotateCw,
+  XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,12 +27,15 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
-  getWorkspaceMembersFn,
+  getWorkspaceMembersAndInvitesFn,
   getWorkspaceSettingsFn,
   updateMemberRoleFn,
   removeWorkspaceMemberFn,
+  revokeWorkspaceInvitationFn,
+  resendWorkspaceInvitationFn,
 } from "@/lib/server-functions/workspaces";
 import { useAuth } from "@/lib/supabase";
+import { cleanErrorMessage } from "@/lib/error-utils";
 import { InviteMemberModal } from "./invite-member-modal";
 
 interface MemberItem {
@@ -51,9 +55,22 @@ interface MemberItem {
   };
 }
 
+interface InvitationItem {
+  id: string;
+  workspaceId: string;
+  email: string;
+  role: string;
+  status: string;
+  isExpired: boolean;
+  expiresAt: string;
+  createdAt: string;
+  invitedByName: string;
+}
+
 export function TeamTab() {
   const { user } = useAuth();
   const [members, setMembers] = useState<MemberItem[]>([]);
+  const [invitations, setInvitations] = useState<InvitationItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [currentUserRole, setCurrentUserRole] = useState<string>("member");
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
@@ -62,26 +79,32 @@ export function TeamTab() {
   const [memberToDeactivate, setMemberToDeactivate] = useState<MemberItem | null>(null);
   const [isDeactivating, setIsDeactivating] = useState(false);
 
-  // Updating role state
+  // Updating role & invite action state
   const [updatingMemberId, setUpdatingMemberId] = useState<string | null>(null);
+  const [actingInviteId, setActingInviteId] = useState<string | null>(null);
 
   const loadTeamData = async () => {
     setIsLoading(true);
     try {
       const [membersRes, settingsRes] = await Promise.all([
-        getWorkspaceMembersFn({}),
+        getWorkspaceMembersAndInvitesFn({}),
         getWorkspaceSettingsFn({}),
       ]);
 
       if (membersRes?.members) {
         setMembers(membersRes.members as MemberItem[]);
       }
-      if (settingsRes?.userRole) {
+      if (membersRes?.invitations) {
+        setInvitations(membersRes.invitations as InvitationItem[]);
+      }
+      if (membersRes?.userRole) {
+        setCurrentUserRole(membersRes.userRole);
+      } else if (settingsRes?.userRole) {
         setCurrentUserRole(settingsRes.userRole);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.error("Failed to load team roster", {
-        description: err?.message || "Please refresh and try again.",
+        description: cleanErrorMessage(err, "Please refresh and try again."),
       });
     } finally {
       setIsLoading(false);
@@ -97,12 +120,16 @@ export function TeamTab() {
   const canManage = isOwner || isAdmin;
 
   // Active owners count for final-owner protection check in UI
-  const activeOwnersCount = members.filter((m) => m.role === "owner" && m.status === "active").length;
+  const activeOwnersCount = members.filter(
+    (m) => m.role === "owner" && m.status === "active",
+  ).length;
 
-  const handleRoleChange = async (member: MemberItem, newRole: "owner" | "admin" | "member") => {
+  const handleRoleChange = async (
+    member: MemberItem,
+    newRole: "owner" | "admin" | "member" | "viewer",
+  ) => {
     if (member.role === newRole) return;
 
-    // Frontend pre-flight checks
     if (member.userId === user?.id) {
       toast.error("Action not permitted", {
         description: "You cannot change your own workspace role.",
@@ -151,13 +178,12 @@ export function TeamTab() {
         description: `${member.user.fullName || member.user.email}'s role updated to ${newRole}.`,
       });
 
-      // Optimistically update or refetch
       setMembers((prev) =>
         prev.map((m) => (m.id === member.id ? { ...m, role: newRole } : m)),
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.error("Failed to update role", {
-        description: err?.message || "Server rejected role modification.",
+        description: cleanErrorMessage(err, "Server rejected role modification."),
       });
       await loadTeamData();
     } finally {
@@ -176,18 +202,57 @@ export function TeamTab() {
         },
       });
 
-      toast.success("Member deactivated", {
-        description: `${memberToDeactivate.user.fullName || memberToDeactivate.user.email} was deactivated from the workspace.`,
+      toast.success("Member removed", {
+        description: `${memberToDeactivate.user.fullName || memberToDeactivate.user.email} was removed from the workspace.`,
       });
 
       setMembers((prev) => prev.filter((m) => m.id !== memberToDeactivate.id));
       setMemberToDeactivate(null);
-    } catch (err: any) {
-      toast.error("Failed to deactivate member", {
-        description: err?.message || "Server rejected member deactivation.",
+    } catch (err: unknown) {
+      toast.error("Failed to remove member", {
+        description: cleanErrorMessage(err, "Server rejected member removal."),
       });
     } finally {
       setIsDeactivating(false);
+    }
+  };
+
+  const handleRevokeInvitation = async (invite: InvitationItem) => {
+    setActingInviteId(invite.id);
+    try {
+      await revokeWorkspaceInvitationFn({
+        data: { invitationId: invite.id },
+      });
+      toast.success("Invitation revoked", {
+        description: `Invitation for ${invite.email} has been revoked.`,
+      });
+      setInvitations((prev) => prev.filter((i) => i.id !== invite.id));
+    } catch (err: unknown) {
+      toast.error("Failed to revoke invitation", {
+        description: cleanErrorMessage(err, "Could not revoke invitation."),
+      });
+    } finally {
+      setActingInviteId(null);
+    }
+  };
+
+  const handleResendInvitation = async (invite: InvitationItem) => {
+    setActingInviteId(invite.id);
+    try {
+      const origin = typeof window !== "undefined" ? window.location.origin : "https://silex.app";
+      const res = await resendWorkspaceInvitationFn({
+        data: { invitationId: invite.id, origin },
+      });
+      toast.success(res.emailSent ? "Invitation email resent" : "Invitation refreshed", {
+        description: res.emailNotice || `Refreshed invite for ${invite.email}.`,
+      });
+      await loadTeamData();
+    } catch (err: unknown) {
+      toast.error("Failed to resend invitation", {
+        description: cleanErrorMessage(err, "Could not resend invitation."),
+      });
+    } finally {
+      setActingInviteId(null);
     }
   };
 
@@ -202,6 +267,35 @@ export function TeamTab() {
         .slice(0, 2);
     }
     return email.slice(0, 2).toUpperCase();
+  };
+
+  const renderRoleBadge = (role: string) => {
+    if (role === "owner") {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11.5px] font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
+          <Crown className="h-3 w-3" /> Owner
+        </span>
+      );
+    }
+    if (role === "admin") {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11.5px] font-medium bg-violet/10 text-violet border border-violet/20">
+          <Shield className="h-3 w-3" /> Admin
+        </span>
+      );
+    }
+    if (role === "viewer") {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11.5px] font-medium bg-sky-500/10 text-sky-400 border border-sky-500/20">
+          <Eye className="h-3 w-3" /> Viewer
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11.5px] font-medium bg-muted text-muted-foreground border border-border/50">
+        <User className="h-3 w-3" /> Member
+      </span>
+    );
   };
 
   if (isLoading) {
@@ -234,144 +328,221 @@ export function TeamTab() {
             onClick={() => setIsInviteModalOpen(true)}
             className="rounded-xl px-4 py-2 text-[13px] font-medium bg-primary text-primary-foreground hover:bg-primary/90 transition shadow-sm shrink-0"
           >
-            <UserPlus className="mr-2 h-4 w-4" />
-            Invite Teammate
+            <Plus className="mr-1.5 h-4 w-4" />
+            Invite Member
           </Button>
         )}
       </div>
 
-      {/* Members Roster List */}
-      <div className="divide-y divide-border/50 border border-border/60 rounded-2xl bg-card/40 overflow-hidden">
-        {members.length === 0 ? (
-          <div className="p-8 text-center text-muted-foreground text-[13px]">
-            No members found in this workspace.
-          </div>
-        ) : (
-          members.map((member) => {
-            const isSelf = member.userId === user?.id;
-            const isTargetOwner = member.role === "owner";
-            const isTargetAdmin = member.role === "admin";
+      {/* Active Members Roster List */}
+      <div className="space-y-2.5">
+        <div className="text-[11.5px] font-semibold uppercase tracking-widest text-muted-foreground">
+          Active Members ({members.length})
+        </div>
+        <div className="divide-y divide-border/50 border border-border/60 rounded-2xl bg-card/40 overflow-hidden">
+          {members.length === 0 ? (
+            <div className="p-8 text-center text-muted-foreground text-[13px]">
+              No active members found in this workspace.
+            </div>
+          ) : (
+            members.map((member) => {
+              const isSelf = member.userId === user?.id;
+              const isTargetOwner = member.role === "owner";
+              const isTargetAdmin = member.role === "admin";
 
-            // Permission logic for role selector
-            let canChangeRole = false;
-            if (!isSelf) {
-              if (isOwner) {
-                // Owner can change anyone, except cannot demote final owner
-                canChangeRole = !(isTargetOwner && activeOwnersCount <= 1);
-              } else if (isAdmin) {
-                // Admin can only toggle members between admin and member
-                canChangeRole = !isTargetOwner && !isTargetAdmin;
+              let canChangeRole = false;
+              if (!isSelf) {
+                if (isOwner) {
+                  canChangeRole = !(isTargetOwner && activeOwnersCount <= 1);
+                } else if (isAdmin) {
+                  canChangeRole = !isTargetOwner && !isTargetAdmin;
+                }
               }
-            }
 
-            // Permission logic for deactivation
-            let canDeactivate = false;
-            if (!isSelf) {
-              if (isOwner) {
-                canDeactivate = !(isTargetOwner && activeOwnersCount <= 1);
-              } else if (isAdmin) {
-                canDeactivate = !isTargetOwner && !isTargetAdmin;
+              let canDeactivate = false;
+              if (!isSelf) {
+                if (isOwner) {
+                  canDeactivate = !(isTargetOwner && activeOwnersCount <= 1);
+                } else if (isAdmin) {
+                  canDeactivate = !isTargetOwner && !isTargetAdmin;
+                }
               }
-            }
 
-            return (
-              <div
-                key={member.id}
-                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-muted/20 transition"
-              >
-                {/* Left: Avatar & Identity */}
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="h-10 w-10 shrink-0 rounded-xl bg-gradient-to-br from-violet/30 to-primary/20 border border-border/60 grid place-items-center font-semibold text-[13px] text-foreground shadow-sm">
-                    {member.user.avatarUrl ? (
-                      <img
-                        src={member.user.avatarUrl}
-                        alt={member.user.fullName || member.user.email}
-                        className="h-full w-full object-cover rounded-xl"
-                      />
+              return (
+                <div
+                  key={member.id}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-muted/20 transition"
+                >
+                  {/* Left: Avatar & Identity */}
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="h-10 w-10 shrink-0 rounded-xl bg-gradient-to-br from-violet/30 to-primary/20 border border-border/60 grid place-items-center font-semibold text-[13px] text-foreground shadow-sm">
+                      {member.user.avatarUrl ? (
+                        <img
+                          src={member.user.avatarUrl}
+                          alt={member.user.fullName || member.user.email}
+                          className="h-full w-full object-cover rounded-xl"
+                        />
+                      ) : (
+                        getInitials(member.user.fullName, member.user.email)
+                      )}
+                    </div>
+
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-[13.5px] truncate">
+                          {member.user.fullName || member.user.email.split("@")[0]}
+                        </span>
+                        {isSelf && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground border border-border/60">
+                            You
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[12px] text-muted-foreground truncate">
+                        {member.user.email}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: Job Title, Role Badge/Dropdown, and Remove Action */}
+                  <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
+                    {member.jobTitle && (
+                      <span className="hidden md:inline-flex items-center gap-1 text-[11.5px] text-muted-foreground">
+                        <Briefcase className="h-3 w-3" />
+                        {member.jobTitle}
+                      </span>
+                    )}
+
+                    {canChangeRole ? (
+                      <div className="relative">
+                        <select
+                          aria-label={`Role for ${member.user.email}`}
+                          value={member.role}
+                          disabled={updatingMemberId === member.id}
+                          onChange={(e) =>
+                            handleRoleChange(
+                              member,
+                              e.target.value as "owner" | "admin" | "member" | "viewer",
+                            )
+                          }
+                          className="rounded-xl border border-border bg-background/80 px-2.5 py-1 text-[12px] font-medium outline-none focus:border-violet/60 cursor-pointer disabled:opacity-50"
+                        >
+                          {isOwner && <option value="owner">Owner</option>}
+                          <option value="admin">Admin</option>
+                          <option value="member">Member</option>
+                          <option value="viewer">Viewer</option>
+                        </select>
+                        {updatingMemberId === member.id && (
+                          <Loader2 className="h-3 w-3 animate-spin absolute right-2 top-2 text-violet" />
+                        )}
+                      </div>
                     ) : (
-                      getInitials(member.user.fullName, member.user.email)
+                      <div>{renderRoleBadge(member.role)}</div>
+                    )}
+
+                    {canDeactivate && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setMemberToDeactivate(member)}
+                        className="h-8 w-8 p-0 rounded-xl text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition"
+                        title="Remove Member"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
                     )}
                   </div>
-
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-[13.5px] truncate">
-                        {member.user.fullName || member.user.email.split("@")[0]}
-                      </span>
-                      {isSelf && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground border border-border/60">
-                          You
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[12px] text-muted-foreground truncate">{member.user.email}</div>
-                  </div>
                 </div>
-
-                {/* Right: Job Title, Role Badge, and Actions */}
-                <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
-                  {member.jobTitle && (
-                    <span className="hidden md:inline-flex items-center gap-1 text-[11.5px] text-muted-foreground">
-                      <Briefcase className="h-3 w-3" />
-                      {member.jobTitle}
-                    </span>
-                  )}
-
-                  {/* Role Selector or Badge */}
-                  {canChangeRole ? (
-                    <div className="relative">
-                      <select
-                        value={member.role}
-                        disabled={updatingMemberId === member.id}
-                        onChange={(e) =>
-                          handleRoleChange(member, e.target.value as "owner" | "admin" | "member")
-                        }
-                        className="rounded-xl border border-border bg-background/80 px-2.5 py-1 text-[12px] font-medium outline-none focus:border-violet/60 cursor-pointer disabled:opacity-50"
-                      >
-                        {isOwner && <option value="owner">Owner</option>}
-                        <option value="admin">Admin</option>
-                        <option value="member">Member</option>
-                      </select>
-                      {updatingMemberId === member.id && (
-                        <Loader2 className="h-3 w-3 animate-spin absolute right-2 top-2 text-violet" />
-                      )}
-                    </div>
-                  ) : (
-                    <div>
-                      {member.role === "owner" ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11.5px] font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                          <Crown className="h-3 w-3" /> Owner
-                        </span>
-                      ) : member.role === "admin" ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11.5px] font-medium bg-violet/10 text-violet border border-violet/20">
-                          <Shield className="h-3 w-3" /> Admin
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11.5px] font-medium bg-muted text-muted-foreground border border-border/50">
-                          <User className="h-3 w-3" /> Member
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Deactivate Button */}
-                  {canDeactivate && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setMemberToDeactivate(member)}
-                      className="h-8 w-8 p-0 rounded-xl text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition"
-                      title="Deactivate Member"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  )}
-                </div>
-              </div>
-            );
-          })
-        )}
+              );
+            })
+          )}
+        </div>
       </div>
+
+      {/* Pending Invitations Section */}
+      {invitations.length > 0 && (
+        <div className="space-y-2.5 pt-2">
+          <div className="flex items-center gap-2 text-[11.5px] font-semibold uppercase tracking-widest text-muted-foreground">
+            <span>Pending Invitations</span>
+            <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono bg-amber-500/10 text-amber-400 border border-amber-500/20">
+              {invitations.length}
+            </span>
+          </div>
+
+          <div className="divide-y divide-border/50 border border-border/60 rounded-2xl bg-card/40 overflow-hidden">
+            {invitations.map((invite) => {
+              const isBusy = actingInviteId === invite.id;
+              return (
+                <div
+                  key={invite.id}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-muted/20 transition"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="h-9 w-9 shrink-0 rounded-xl bg-muted/60 border border-border/60 grid place-items-center text-muted-foreground">
+                      <Mail className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-medium text-[13px] truncate">
+                          {invite.email}
+                        </span>
+                        {renderRoleBadge(invite.role)}
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${
+                            invite.isExpired
+                              ? "bg-destructive/10 text-destructive border-destructive/20"
+                              : "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                          }`}
+                        >
+                          <Clock className="h-2.5 w-2.5" />
+                          {invite.isExpired ? "Expired" : "Pending"}
+                        </span>
+                      </div>
+                      <div className="text-[11.5px] text-muted-foreground mt-0.5">
+                        Invited by {invite.invitedByName} · Expires{" "}
+                        {new Date(invite.expiresAt).toLocaleDateString("en-US", {
+                          month: "short",
+                          day: "numeric",
+                          year: "numeric",
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {canManage && (
+                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => handleResendInvitation(invite)}
+                        className="h-8 rounded-xl text-[12px] px-2.5"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
+                        ) : (
+                          <RotateCw className="h-3.5 w-3.5 mr-1" />
+                        )}
+                        Resend
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => handleRevokeInvitation(invite)}
+                        className="h-8 rounded-xl text-[12px] px-2.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                      >
+                        <XCircle className="h-3.5 w-3.5 mr-1" />
+                        Revoke
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Invite Modal */}
       <InviteMemberModal
@@ -380,7 +551,7 @@ export function TeamTab() {
         onInviteCreated={loadTeamData}
       />
 
-      {/* Deactivation Confirmation Dialog */}
+      {/* Removal Confirmation Dialog */}
       <AlertDialog
         open={!!memberToDeactivate}
         onOpenChange={(open) => !open && setMemberToDeactivate(null)}
@@ -389,10 +560,10 @@ export function TeamTab() {
           <AlertDialogHeader className="space-y-2">
             <AlertDialogTitle className="text-xl font-display flex items-center gap-2 text-destructive">
               <AlertCircle className="h-5 w-5" />
-              Deactivate Team Member?
+              Remove Team Member?
             </AlertDialogTitle>
             <AlertDialogDescription className="text-[12.5px] text-muted-foreground leading-relaxed">
-              Are you sure you want to deactivate{" "}
+              Are you sure you want to remove{" "}
               <strong className="text-foreground">
                 {memberToDeactivate?.user.fullName || memberToDeactivate?.user.email}
               </strong>
@@ -415,10 +586,10 @@ export function TeamTab() {
               {isDeactivating ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Deactivating…
+                  Removing…
                 </>
               ) : (
-                "Yes, Deactivate Member"
+                "Yes, Remove Member"
               )}
             </AlertDialogAction>
           </AlertDialogFooter>

@@ -10,7 +10,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { eq, and, isNull, desc, ilike } from "drizzle-orm";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
-import { db } from "@/db";
+import { db, getDb } from "@/db";
 import {
   folders,
   documents,
@@ -119,7 +119,7 @@ export const getFoldersFn = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -153,7 +153,7 @@ export const createFolderFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -206,7 +206,7 @@ export const deleteFolderFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -249,7 +249,7 @@ export const getDocumentsFn = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -312,7 +312,7 @@ export const getDocumentByIdFn = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -383,7 +383,7 @@ export const createDocumentFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -474,7 +474,7 @@ export const updateDocumentFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -587,7 +587,7 @@ export const deleteDocumentFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -647,7 +647,7 @@ export const uploadAttachmentFn = createServerFn({ method: "POST" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -785,7 +785,7 @@ export const deleteAttachmentFn = createServerFn({ method: "POST" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -833,7 +833,7 @@ export const getAttachmentDownloadUrlFn = createServerFn({ method: "POST" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 

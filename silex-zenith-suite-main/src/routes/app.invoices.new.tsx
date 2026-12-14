@@ -6,6 +6,12 @@ import { getClientsFn } from "@/lib/server-functions/crm";
 import { createInvoiceFn } from "@/lib/server-functions/invoices";
 
 export const Route = createFileRoute("/app/invoices/new")({
+  validateSearch: (search: Record<string, unknown>): { clientId?: string } => ({
+    clientId:
+      typeof search.clientId === "string" && search.clientId.trim()
+        ? search.clientId.trim()
+        : undefined,
+  }),
   head: () => ({
     meta: [
       { title: "New invoice — SILEX" },
@@ -24,6 +30,7 @@ interface ClientOption {
 
 function InvoiceBuilder() {
   const navigate = useNavigate();
+  const search = Route.useSearch();
   const [clientsList, setClientsList] = useState<ClientOption[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string>("");
   const [isLoadingClients, setIsLoadingClients] = useState<boolean>(true);
@@ -49,7 +56,10 @@ function InvoiceBuilder() {
         const res = await getClientsFn();
         if (res && res.length > 0) {
           setClientsList(res.map((c) => ({ id: c.id, companyName: c.companyName })));
-          setSelectedClientId(res[0].id);
+          const preselected = search.clientId
+            ? res.find((c) => c.id === search.clientId)
+            : undefined;
+          setSelectedClientId(preselected ? preselected.id : res[0].id);
         }
       } catch {
         // Handled silently

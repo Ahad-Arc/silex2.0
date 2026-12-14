@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useEffect, useMemo } from "react";
 import { Search, Filter, Plus, MoreHorizontal, Loader2, AlertCircle } from "lucide-react";
 import { getInvoicesFn } from "@/lib/server-functions/invoices";
+import { cleanErrorMessage } from "@/lib/error-utils";
 
 export const Route = createFileRoute("/app/invoices")({
   head: () => ({
@@ -71,7 +72,7 @@ function Invoices() {
           setStats(res.stats);
         }
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : "Failed to load invoices from database.");
+        setErrorMsg(cleanErrorMessage(err, "Failed to load invoices from database."));
       } finally {
         setIsLoading(false);
       }

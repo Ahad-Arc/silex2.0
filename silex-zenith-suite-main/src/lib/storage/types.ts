@@ -66,6 +66,36 @@ export interface DeleteObjectResult {
   error?: string;
 }
 
+export interface UploadObjectParams {
+  workspaceId: string;
+  storagePath: string;
+  data: Uint8Array;
+  contentType: string;
+  bucket?: string;
+  upsert?: boolean;
+}
+
+export interface UploadObjectResult {
+  success: boolean;
+  storagePath: string;
+  bucket: string;
+  error?: string;
+}
+
+export interface DownloadObjectParams {
+  workspaceId: string;
+  storagePath: string;
+  bucket?: string;
+}
+
+export interface DownloadObjectResult {
+  success: boolean;
+  storagePath: string;
+  bucket: string;
+  data?: Uint8Array;
+  error?: string;
+}
+
 /**
  * StorageProvider Interface
  * Abstracts cloud and local file storage operations so physical storage can be
@@ -80,6 +110,8 @@ export interface StorageProvider {
   getSignedUploadUrl(params: SignedUploadUrlParams): Promise<SignedUploadResult>;
   getSignedDownloadUrl(params: SignedDownloadUrlParams): Promise<SignedDownloadResult>;
   deleteObject(params: DeleteObjectParams): Promise<DeleteObjectResult>;
+  uploadObject?(params: UploadObjectParams): Promise<UploadObjectResult>;
+  downloadObject?(params: DownloadObjectParams): Promise<DownloadObjectResult>;
 }
 
 /**
@@ -93,6 +125,16 @@ export const SILEX_STORAGE_BUCKETS = {
 
 export type SilexStorageBucket =
   (typeof SILEX_STORAGE_BUCKETS)[keyof typeof SILEX_STORAGE_BUCKETS];
+
+export const SILEX_BUCKET_PRIVACY: Record<SilexStorageBucket, "public" | "private"> = {
+  [SILEX_STORAGE_BUCKETS.DOCUMENTS]: "private",
+  [SILEX_STORAGE_BUCKETS.AVATARS]: "public",
+  [SILEX_STORAGE_BUCKETS.EXPORTS]: "private",
+};
+
+export function isPublicStorageBucket(bucket: string): boolean {
+  return bucket === SILEX_STORAGE_BUCKETS.AVATARS;
+}
 
 /**
  * Maximum File Size Limits

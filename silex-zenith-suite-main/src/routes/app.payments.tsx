@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { Area, AreaChart, ResponsiveContainer } from "recharts";
 import { toast } from "sonner";
+import { cleanErrorMessage } from "@/lib/error-utils";
 import { Counter } from "@/components/silex/counter";
 import { Button } from "@/components/ui/button";
 import { getPaymentsFn } from "@/lib/server-functions/invoices";
@@ -88,7 +89,7 @@ function Payments() {
         setStats(res.stats);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load payments ledger.");
+      setErrorMsg(cleanErrorMessage(err, "Failed to load payments ledger."));
     } finally {
       setIsLoading(false);
     }
@@ -111,7 +112,7 @@ function Payments() {
       toast.success("Expense deleted successfully.");
       await loadPayments();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete expense.");
+      toast.error(cleanErrorMessage(err, "Failed to delete expense."));
     } finally {
       setIsDeletingId(null);
     }

@@ -1,6 +1,7 @@
 import { getSupabaseBrowserClient } from "./client";
 import { createSupabaseServerClient } from "./server";
 import { getSupabaseEnv } from "./config";
+import { parseUrlSafe } from "@/lib/url-utils";
 
 export interface SupabaseHealthCheckResult {
   browserClientInitialized: boolean;
@@ -41,12 +42,10 @@ export async function testSupabaseConnection(): Promise<SupabaseHealthCheckResul
     result.details.hasAnonKey = !!env.supabaseAnonKey;
 
     // Check URL validity
-    try {
-      new URL(env.supabaseUrl);
-      result.urlValid = true;
-    } catch {
-      result.urlValid = false;
-    }
+    const parsed = parseUrlSafe(env.supabaseUrl);
+    result.urlValid = Boolean(
+      parsed && (parsed.protocol === "https:" || parsed.protocol === "http:"),
+    );
 
     // Security check: service role key check
     const rawKey = env.supabaseAnonKey.toLowerCase();

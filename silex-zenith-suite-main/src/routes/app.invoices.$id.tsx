@@ -17,7 +17,9 @@ import {
   createPaymentFn,
   updateInvoiceStatusFn,
 } from "@/lib/server-functions/invoices";
+import { exportInvoicePdfFn } from "@/lib/server-functions/invoice-export";
 import { getWorkspaceSettingsFn } from "@/lib/server-functions/workspaces";
+import { cleanErrorMessage } from "@/lib/error-utils";
 
 export const Route = createFileRoute("/app/invoices/$id")({
   head: ({ params }) => ({
@@ -76,6 +78,12 @@ export function InvoicePreview() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isPaying, setIsPaying] = useState<boolean>(false);
   const [isSending, setIsSending] = useState<boolean>(false);
+  const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
+  const [exportErrorMsg, setExportErrorMsg] = useState<string | null>(null);
+  const [exportedPdf, setExportedPdf] = useState<{
+    downloadUrl: string;
+    fileName: string;
+  } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadDetail = async () => {
@@ -172,6 +180,33 @@ export function InvoicePreview() {
     }
   };
 
+  const handleExportPdf = async () => {
+    if (!data) return;
+    try {
+      setIsExportingPdf(true);
+      setExportErrorMsg(null);
+      const res = await exportInvoicePdfFn({ data: { invoiceId: data.invoice.id } });
+      setExportedPdf({ downloadUrl: res.downloadUrl, fileName: res.fileName });
+
+      const anchor = document.createElement("a");
+      anchor.href = res.downloadUrl;
+      anchor.download = res.fileName;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+
+      toast.success(`Exported ${res.fileName} to secure storage`);
+    } catch (err) {
+      const msg = cleanErrorMessage(err, "Failed to export invoice PDF.");
+      setExportErrorMsg(msg);
+      toast.error(msg);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
   const invoiceNumber = data?.invoice.invoiceNumber || id;
   const clientName = data?.client?.companyName || "Client";
   const contactEmail = data?.client?.contactEmail || "";
@@ -201,10 +236,19 @@ export function InvoicePreview() {
             <Printer className="h-3.5 w-3.5" /> Print
           </button>
           <button
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/60 px-3 py-2 text-[13px] hover:border-violet/50 transition cursor-pointer"
+            onClick={handleExportPdf}
+            disabled={isExportingPdf || !data}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/60 px-3 py-2 text-[13px] hover:border-violet/50 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <Download className="h-3.5 w-3.5" /> PDF
+            {isExportingPdf ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Generating PDF...
+              </>
+            ) : (
+              <>
+                <Download className="h-3.5 w-3.5" /> Export PDF
+              </>
+            )}
           </button>
           <button
             onClick={handleSendToClient}
@@ -224,6 +268,30 @@ export function InvoicePreview() {
           </button>
         </div>
       </div>
+
+      {exportErrorMsg && (
+        <div className="mx-auto max-w-3xl flex items-center gap-2 rounded-2xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-[13px] text-destructive">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{exportErrorMsg}</span>
+        </div>
+      )}
+
+      {exportedPdf && (
+        <div className="mx-auto max-w-3xl flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/70 bg-card/80 px-4 py-2.5 text-[12.5px]">
+          <span className="text-muted-foreground">
+            PDF ready: <strong className="text-foreground">{exportedPdf.fileName}</strong>
+          </span>
+          <a
+            href={exportedPdf.downloadUrl}
+            download={exportedPdf.fileName}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-primary font-medium hover:underline"
+          >
+            <Download className="h-3.5 w-3.5" /> Download {exportedPdf.fileName}
+          </a>
+        </div>
+      )}
 
       {isLoading ? (
         <div className="flex items-center justify-center py-20 text-muted-foreground text-[13px]">

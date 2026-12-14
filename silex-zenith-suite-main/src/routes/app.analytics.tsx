@@ -17,6 +17,7 @@ import {
   LineChart,
 } from "recharts";
 import { Counter } from "@/components/silex/counter";
+import { cleanErrorMessage } from "@/lib/error-utils";
 import {
   getAnalyticsSummaryFn,
   type AnalyticsTimeframe,
@@ -48,7 +49,7 @@ function Analytics() {
       const res = await getAnalyticsSummaryFn({ data: { timeframe: tf } });
       setData(res);
     } catch (err: any) {
-      setErrorMsg(err.message || "Failed to load workspace analytics.");
+      setErrorMsg(cleanErrorMessage(err, "Failed to load workspace analytics."));
     } finally {
       setIsLoading(false);
     }

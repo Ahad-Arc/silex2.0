@@ -14,10 +14,12 @@ import * as fs from "node:fs";
 
 import {
   getStorageProvider,
+  resolveStorageProvider,
   DisabledStorageProvider,
-  LocalDevStorageProvider,
   SupabaseStorageProvider,
   SILEX_STORAGE_BUCKETS,
+  SILEX_BUCKET_PRIVACY,
+  isPublicStorageBucket,
   MAX_DOCUMENT_ATTACHMENT_SIZE_BYTES,
   MAX_AVATAR_SIZE_BYTES,
   MAX_UPLOAD_LIMIT_BYTES,
@@ -32,6 +34,7 @@ import {
   requestSignedDownloadUrl,
   deleteStorageObject,
 } from "../src/lib/storage";
+import { LocalDevStorageProvider } from "../src/lib/storage/providers/local";
 
 import {
   uploadAttachmentInputSchema,
@@ -41,15 +44,19 @@ import {
 } from "../src/lib/server-functions/documents";
 
 // 1. STORAGE PROVIDER FACTORY & MODES
-test("1. STORAGE PROVIDER FACTORY — Safe $0 Default and Mode Switching", () => {
+test("1. STORAGE PROVIDER FACTORY — Safe $0 Default and Mode Switching", async () => {
   // Safe default: DisabledStorageProvider (zero paid infrastructure required)
   const defaultProvider = getStorageProvider("disabled");
   assert.equal(defaultProvider.mode, "disabled");
   assert.equal(defaultProvider.isConfigured, false);
   assert.ok(defaultProvider instanceof DisabledStorageProvider);
 
-  // Local development mode
-  const localProvider = getStorageProvider("local");
+  // Local development mode (via guarded Node-only loader)
+  const localSyncProvider = getStorageProvider("local");
+  assert.equal(localSyncProvider.mode, "local");
+  assert.equal(localSyncProvider.isConfigured, true);
+
+  const localProvider = await resolveStorageProvider("local");
   assert.equal(localProvider.mode, "local");
   assert.equal(localProvider.isConfigured, true);
   assert.ok(localProvider instanceof LocalDevStorageProvider);
@@ -400,4 +407,69 @@ test("11. $0 INVARIANT — Zero Binary Blobs in PostgreSQL", () => {
   assert.equal("data" in validAttachmentMetadata, false);
   assert.equal("binary" in validAttachmentMetadata, false);
   assert.equal("buffer" in validAttachmentMetadata, false);
+});
+
+// 12. SUPABASE STORAGE BUCKET NAMES & PUBLIC/PRIVATE URL BEHAVIOR
+test("12. SUPABASE BUCKETS — Public Avatars vs Private Documents/Exports URL Generation", async () => {
+  assert.equal(SILEX_STORAGE_BUCKETS.DOCUMENTS, "silex-documents");
+  assert.equal(SILEX_STORAGE_BUCKETS.AVATARS, "silex-avatars");
+  assert.equal(SILEX_STORAGE_BUCKETS.EXPORTS, "silex-exports");
+
+  assert.equal(SILEX_BUCKET_PRIVACY[SILEX_STORAGE_BUCKETS.AVATARS], "public");
+  assert.equal(SILEX_BUCKET_PRIVACY[SILEX_STORAGE_BUCKETS.DOCUMENTS], "private");
+  assert.equal(SILEX_BUCKET_PRIVACY[SILEX_STORAGE_BUCKETS.EXPORTS], "private");
+
+  assert.equal(isPublicStorageBucket("silex-avatars"), true);
+  assert.equal(isPublicStorageBucket("silex-documents"), false);
+  assert.equal(isPublicStorageBucket("silex-exports"), false);
+
+  const provider = new SupabaseStorageProvider();
+  const bucketCalls: Array<{ bucket: string; method: string }> = [];
+  (provider as any).client = {
+    storage: {
+      from(bucket: string) {
+        return {
+          getPublicUrl(path: string) {
+            bucketCalls.push({ bucket, method: "getPublicUrl" });
+            return { data: { publicUrl: `https://example.supabase.co/storage/v1/object/public/${bucket}/${path}` } };
+          },
+          async createSignedUrl(path: string, expiresIn: number) {
+            bucketCalls.push({ bucket, method: "createSignedUrl" });
+            return { data: { signedUrl: `https://example.supabase.co/storage/v1/object/sign/${bucket}/${path}?token=abc&expires=${expiresIn}` }, error: null };
+          },
+        };
+      },
+    },
+  };
+
+  const avatarRes = await provider.getSignedDownloadUrl({
+    workspaceId: "ws-1",
+    storagePath: "ws-1/avatar/u-1/me.png",
+    bucket: SILEX_STORAGE_BUCKETS.AVATARS,
+  });
+  assert.equal(avatarRes.success, true);
+  assert.ok(avatarRes.downloadUrl?.includes("/object/public/silex-avatars/"));
+  assert.equal(avatarRes.expiresAt, undefined);
+
+  const docRes = await provider.getSignedDownloadUrl({
+    workspaceId: "ws-1",
+    storagePath: "ws-1/document/d-1/spec.pdf",
+    bucket: SILEX_STORAGE_BUCKETS.DOCUMENTS,
+  });
+  assert.equal(docRes.success, true);
+  assert.ok(docRes.downloadUrl?.includes("/object/sign/silex-documents/"));
+  assert.ok(docRes.expiresAt);
+
+  const exportRes = await provider.getSignedDownloadUrl({
+    workspaceId: "ws-1",
+    storagePath: "ws-1/export/e-1/report.csv",
+    bucket: SILEX_STORAGE_BUCKETS.EXPORTS,
+  });
+  assert.equal(exportRes.success, true);
+  assert.ok(exportRes.downloadUrl?.includes("/object/sign/silex-exports/"));
+  assert.deepEqual(bucketCalls, [
+    { bucket: "silex-avatars", method: "getPublicUrl" },
+    { bucket: "silex-documents", method: "createSignedUrl" },
+    { bucket: "silex-exports", method: "createSignedUrl" },
+  ]);
 });

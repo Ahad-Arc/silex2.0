@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
+import { normalizeWebsiteUrl, parseUrlSafe } from "@/lib/url-utils";
 import {
   Loader2,
   User,
@@ -129,23 +130,23 @@ export function EditProfileModal({
 
     const trimmedAvatar = avatarUrl.trim();
     if (trimmedAvatar) {
-      try {
-        new URL(trimmedAvatar);
-      } catch {
-        newErrors.avatarUrl = "Please enter a valid URL (e.g. https://example.com/avatar.jpg).";
+      const parsedAvatar = parseUrlSafe(trimmedAvatar);
+      if (
+        !parsedAvatar ||
+        (parsedAvatar.protocol !== "https:" && parsedAvatar.protocol !== "http:")
+      ) {
+        newErrors.avatarUrl =
+          "Please enter a valid URL (e.g. https://example.com/avatar.jpg).";
       }
     }
 
     const trimmedWebsite = website.trim();
     if (trimmedWebsite) {
       try {
-        // Allow user to write with or without protocol
-        const testUrl = trimmedWebsite.startsWith("http")
-          ? trimmedWebsite
-          : `https://${trimmedWebsite}`;
-        new URL(testUrl);
-      } catch {
-        newErrors.website = "Please enter a valid website URL.";
+        normalizeWebsiteUrl(trimmedWebsite);
+      } catch (err) {
+        newErrors.website =
+          err instanceof Error ? err.message : "Please enter a valid website URL.";
       }
     }
 

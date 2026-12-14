@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 import { ArrowRight, Mail, Lock, Github, Chrome, Loader2, User } from "lucide-react";
 import { SilexLogo } from "@/components/silex/logo";
 import { getSupabaseBrowserClient, useAuth, sanitizeRedirectPath } from "@/lib/supabase";
+import { acceptWorkspaceInvitationFn } from "@/lib/server-functions/workspaces";
 
 export const Route = createFileRoute("/auth")({
   head: () => ({
@@ -16,7 +17,8 @@ function Auth() {
   const search: Record<string, string> = useSearch({ strict: false }) || {};
   const { isAuthenticated, isLoading: isAuthChecking } = useAuth();
 
-  const [mode, setMode] = useState<"signin" | "signup">("signin");
+  const inviteToken = search.invite_token || search.invitation || undefined;
+  const [mode, setMode] = useState<"signin" | "signup">(inviteToken ? "signup" : "signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
@@ -28,12 +30,33 @@ function Auth() {
   const rawTarget = search.redirect || search.redirectTo;
   const redirectTarget = sanitizeRedirectPath(rawTarget, "/app");
 
-  // Redirect if already authenticated
+  const buildCallbackUrl = () => {
+    const params = new URLSearchParams();
+    if (redirectTarget && redirectTarget !== "/app") {
+      params.set("redirect", redirectTarget);
+    }
+    if (inviteToken) {
+      params.set("invite_token", inviteToken);
+    }
+    const qs = params.toString();
+    return `${window.location.origin}/auth/callback${qs ? `?${qs}` : ""}`;
+  };
+
+  // Redirect if already authenticated (auto-accepting pending invites if token present)
   useEffect(() => {
     if (!isAuthChecking && isAuthenticated) {
-      navigate({ to: redirectTarget as any, replace: true });
+      (async () => {
+        if (inviteToken) {
+          try {
+            await acceptWorkspaceInvitationFn({ data: { inviteToken } });
+          } catch {
+            // Safe fallback: workspace access guard also auto-accepts matching email invites
+          }
+        }
+        navigate({ to: redirectTarget as any, replace: true });
+      })();
     }
-  }, [isAuthenticated, isAuthChecking, navigate, redirectTarget]);
+  }, [isAuthenticated, isAuthChecking, navigate, redirectTarget, inviteToken]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,9 +81,23 @@ function Auth() {
         setAuthError(error.message);
         setAuthLoading(false);
       } else {
+        try {
+          await acceptWorkspaceInvitationFn({ data: { inviteToken } });
+        } catch {
+          // Handled safely by workspace resolver
+        }
         navigate({ to: redirectTarget as any, replace: true });
       }
     } else {
+      const callbackParams = new URLSearchParams();
+      if (redirectTarget && redirectTarget !== "/app") {
+        callbackParams.set("redirect", redirectTarget);
+      }
+      if (inviteToken) {
+        callbackParams.set("invite_token", inviteToken);
+      }
+      const queryString = callbackParams.toString();
+
       const { data, error } = await supabase.auth.signUp({
         email: email.trim(),
         password,
@@ -70,8 +107,14 @@ function Auth() {
           },
           emailRedirectTo: `${window.location.origin}/auth/callback${
             redirectTarget && redirectTarget !== "/app"
-              ? `?redirect=${encodeURIComponent(redirectTarget)}`
-              : ""
+              ? `?redirect=${encodeURIComponent(redirectTarget)}${
+                  inviteToken ? `&invite_token=${encodeURIComponent(inviteToken)}` : ""
+                }`
+              : inviteToken
+                ? `?invite_token=${encodeURIComponent(inviteToken)}`
+                : queryString
+                  ? `?${queryString}`
+                  : ""
           }`,
         },
       });
@@ -80,6 +123,11 @@ function Auth() {
         setAuthError(error.message);
         setAuthLoading(false);
       } else if (data.session) {
+        try {
+          await acceptWorkspaceInvitationFn({ data: { inviteToken } });
+        } catch {
+          // Handled safely by workspace resolver
+        }
         navigate({ to: redirectTarget as any, replace: true });
       } else {
         setSuccessMsg("Account created! Please check your email to verify your account.");
@@ -94,11 +142,7 @@ function Auth() {
     setSuccessMsg(null);
 
     const supabase = getSupabaseBrowserClient();
-    const redirectUrl = `${window.location.origin}/auth/callback${
-      redirectTarget && redirectTarget !== "/app"
-        ? `?redirect=${encodeURIComponent(redirectTarget)}`
-        : ""
-    }`;
+    const redirectUrl = buildCallbackUrl();
 
     const { error } = await supabase.auth.signInWithOAuth({
       provider,
@@ -126,9 +170,11 @@ function Auth() {
               {mode === "signin" ? "Welcome back." : "Create account."}
             </h1>
             <p className="mt-3 text-[14px] text-muted-foreground">
-              {mode === "signin"
-                ? "Sign in to your SILEX workspace."
-                : "Start your 14-day trial. No card needed."}
+              {inviteToken
+                ? "Sign in or create your account to accept your workspace invitation."
+                : mode === "signin"
+                  ? "Sign in to your SILEX workspace."
+                  : "Start your 14-day trial. No card needed."}
             </p>
 
             <div className="mt-8 grid grid-cols-2 gap-2">

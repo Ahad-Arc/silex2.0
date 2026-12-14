@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { getSupabaseBrowserClient, sanitizeRedirectPath } from "@/lib/supabase";
+import { acceptWorkspaceInvitationFn } from "@/lib/server-functions/workspaces";
 import { Loader2 } from "lucide-react";
 
 export const Route = createFileRoute("/auth/callback")({
@@ -37,6 +38,12 @@ function AuthCallback() {
         const code = urlParams.get("code");
         const rawRedirect = urlParams.get("redirect") || hashParams.get("redirect");
         const nextRedirect = sanitizeRedirectPath(rawRedirect, "/app");
+        const inviteToken =
+          urlParams.get("invite_token") ||
+          urlParams.get("invitation") ||
+          hashParams.get("invite_token") ||
+          hashParams.get("invitation") ||
+          undefined;
 
         if (code) {
           const { error } = await supabase.auth.exchangeCodeForSession(code);
@@ -65,6 +72,18 @@ function AuthCallback() {
         // Verify session state
         const { data } = await supabase.auth.getSession();
         if (data.session) {
+          // Auto-accept any pending workspace invitation matching token or user email
+          try {
+            const acceptRes = await acceptWorkspaceInvitationFn({
+              data: { inviteToken },
+            });
+            if (acceptRes?.acceptedCount > 0 && typeof window !== "undefined") {
+              window.dispatchEvent(new CustomEvent("silex_workspace_updated"));
+            }
+          } catch (inviteErr) {
+            console.warn("[SILEX Invite Auto-Accept Notice]", inviteErr);
+          }
+
           navigate({ to: nextRedirect as any, replace: true });
         } else {
           navigate({ to: "/auth", replace: true });

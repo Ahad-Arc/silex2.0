@@ -13,7 +13,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { eq, and, desc, asc, sql, count } from "drizzle-orm";
 import { requireWorkspaceAccess, WorkspaceAccessError } from "@/lib/auth/workspace";
-import { db } from "@/db";
+import { db, getDb } from "@/db";
 import {
   automationRules,
   automationRuns,
@@ -23,6 +23,7 @@ import {
 } from "@/db/schema";
 import { automationActionSchema, type AutomationActionParams } from "@/lib/automation/actions";
 import { validateWebhookTargetUrl } from "@/lib/automation/webhooks";
+import { getServerSecret } from "@/lib/server-env";
 import { processOutboxBatchFn } from "@/lib/automation/processor";
 import { processWebhookDeliveryBatchFn } from "@/lib/automation/dispatcher";
 
@@ -111,7 +112,7 @@ export const getAutomationRulesFn = createServerFn({ method: "GET" })
       requiredRole: "member",
     });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
     }
 
@@ -164,7 +165,7 @@ export const getAutomationRuleByIdFn = createServerFn({ method: "GET" })
       requiredRole: "member",
     });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
     }
 
@@ -232,7 +233,7 @@ export const createAutomationRuleFn = createServerFn({ method: "POST" })
       );
     }
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
     }
 
@@ -303,7 +304,7 @@ export const updateAutomationRuleFn = createServerFn({ method: "POST" })
       );
     }
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
     }
 
@@ -398,7 +399,7 @@ export const toggleAutomationRuleFn = createServerFn({ method: "POST" })
         );
       }
 
-      if (!db) {
+      if (!getDb()) {
         throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
       }
 
@@ -475,7 +476,7 @@ export const deleteAutomationRuleFn = createServerFn({ method: "POST" })
       );
     }
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
     }
 
@@ -558,7 +559,7 @@ export const getAutomationRunsFn = createServerFn({ method: "GET" })
         requiredRole: "member",
       });
 
-      if (!db) {
+      if (!getDb()) {
         throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
       }
 
@@ -632,7 +633,7 @@ export const getAutomationRunByIdFn = createServerFn({ method: "GET" })
       requiredRole: "member",
     });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
     }
 
@@ -714,7 +715,7 @@ export const getWebhooksFn = createServerFn({ method: "GET" })
       );
     }
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
     }
 
@@ -770,7 +771,7 @@ export const createWebhookFn = createServerFn({ method: "POST" })
         );
       }
 
-      if (!db) {
+      if (!getDb()) {
         throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
       }
 
@@ -853,7 +854,7 @@ export const updateWebhookFn = createServerFn({ method: "POST" })
       );
     }
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
     }
 
@@ -948,7 +949,7 @@ export const deleteWebhookFn = createServerFn({ method: "POST" })
       );
     }
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
     }
 
@@ -1041,7 +1042,7 @@ export const getWebhookDeliveriesFn = createServerFn({ method: "GET" })
         );
       }
 
-      if (!db) {
+      if (!getDb()) {
         throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
       }
 
@@ -1112,7 +1113,7 @@ export function timingSafeEqualStrings(a: string, b: string): boolean {
  * Utility: Verifies Authorization: Bearer <CRON_SECRET> header against process.env.CRON_SECRET
  */
 export function verifyWorkerCronAuthorization(requestAuthHeader?: string | null): boolean {
-  const envCronSecret = process.env.CRON_SECRET;
+  const envCronSecret = getServerSecret("CRON_SECRET") || process.env.CRON_SECRET;
   if (!envCronSecret || envCronSecret.trim().length === 0) {
     return false;
   }
@@ -1195,7 +1196,7 @@ export const triggerAutomationOutboxWorkerFn = createServerFn({ method: "POST" }
         );
       }
 
-      if (!db) {
+      if (!getDb()) {
         throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
       }
 
@@ -1249,7 +1250,7 @@ export const triggerWebhookDeliveryWorkerFn = createServerFn({ method: "POST" })
         );
       }
 
-      if (!db) {
+      if (!getDb()) {
         throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
       }
 

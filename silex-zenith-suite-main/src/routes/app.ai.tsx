@@ -23,6 +23,7 @@ import {
   getZenithConversationMessagesFn,
   type ZenithConversationItem,
 } from "@/lib/server-functions/zenith";
+import { cleanErrorMessage } from "@/lib/error-utils";
 
 export const Route = createFileRoute("/app/ai")({
   head: () => ({
@@ -155,12 +156,16 @@ function AiPage() {
         },
       ]);
       setStatusText("Ready");
-    } catch {
+    } catch (err) {
+      const msg = cleanErrorMessage(
+        err,
+        "Zenith is temporarily unavailable. Please check your connection or server authorization.",
+      );
       setMsgs((m) => [
         ...m,
         {
           role: "ai",
-          text: "Zenith is temporarily unavailable. Please check your connection or server authorization.",
+          text: msg,
           isError: true,
         },
       ]);

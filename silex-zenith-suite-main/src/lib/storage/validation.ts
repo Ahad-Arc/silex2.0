@@ -166,6 +166,10 @@ export function verifyStoragePathTenantOwnership(
 
   const normalized = storagePath.replace(/^\/+/, "");
   const expectedPrefix = `${workspaceId}/`;
+  const expectedWorkspacesPrefix = `workspaces/${workspaceId}/`;
 
-  return normalized.startsWith(expectedPrefix);
+  return (
+    normalized.startsWith(expectedPrefix) ||
+    normalized.startsWith(expectedWorkspacesPrefix)
+  );
 }

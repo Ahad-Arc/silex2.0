@@ -8,8 +8,8 @@
  */
 
 import { DisabledStorageProvider } from "./providers/disabled";
-import { LocalDevStorageProvider } from "./providers/local";
 import { SupabaseStorageProvider } from "./providers/supabase";
+import { getServerSecret, isCloudflareWorkerRuntime } from "@/lib/server-env";
 import type {
   DeleteObjectParams,
   DeleteObjectResult,
@@ -25,24 +25,95 @@ import type {
 export * from "./types";
 export * from "./validation";
 export { DisabledStorageProvider } from "./providers/disabled";
-export { LocalDevStorageProvider } from "./providers/local";
 export { SupabaseStorageProvider } from "./providers/supabase";
 
 let activeProvider: StorageProvider | null = null;
+let cachedModeKey: string | null = null;
+
+function assertLocalStorageAllowed(): void {
+  if (typeof window !== "undefined" || isCloudflareWorkerRuntime()) {
+    throw new Error(
+      "LOCAL_STORAGE_UNAVAILABLE: Local filesystem storage is not supported on Cloudflare Workers. Configure Supabase Storage or disabled mode.",
+    );
+  }
+}
+
+function createLocalStorageProviderSync(): StorageProvider {
+  assertLocalStorageAllowed();
+  const getBuiltinModule = (
+    process as unknown as { getBuiltinModule?: (id: string) => unknown }
+  )?.getBuiltinModule;
+  const nodeModule = getBuiltinModule?.("module") as
+    | { createRequire?: (url: string) => (id: string) => Record<string, unknown> }
+    | undefined;
+  const req = nodeModule?.createRequire?.(import.meta.url);
+  if (!req) {
+    throw new Error(
+      "LOCAL_STORAGE_UNAVAILABLE: Unable to load LocalDevStorageProvider synchronously in this environment.",
+    );
+  }
+  const mod = req("./providers/" + "local") as {
+    LocalDevStorageProvider: new () => StorageProvider;
+  };
+  return new mod.LocalDevStorageProvider();
+}
+
+async function createLocalStorageProviderAsync(): Promise<StorageProvider> {
+  assertLocalStorageAllowed();
+  const localSpecifier = ["./providers", "local"].join("/");
+  const mod = (await import(/* @vite-ignore */ localSpecifier)) as {
+    LocalDevStorageProvider: new () => StorageProvider;
+  };
+  return new mod.LocalDevStorageProvider();
+}
+
+function resolveDefaultStorageMode(): StorageMode {
+  const configuredMode = (
+    getServerSecret("STORAGE_MODE") ||
+    getServerSecret("VITE_STORAGE_MODE") ||
+    ""
+  )
+    .trim()
+    .toLowerCase();
+
+  if (configuredMode === "disabled") {
+    return "disabled";
+  }
+
+  if (configuredMode === "supabase") {
+    return "supabase";
+  }
+
+  if (configuredMode === "local" && !isCloudflareWorkerRuntime()) {
+    return "local";
+  }
+
+  const hasSupabaseUrl = Boolean(
+    getServerSecret("SUPABASE_URL") || getServerSecret("VITE_SUPABASE_URL"),
+  );
+  const hasServiceRole = Boolean(getServerSecret("SUPABASE_SERVICE_ROLE_KEY"));
+
+  if (isCloudflareWorkerRuntime() || (hasSupabaseUrl && hasServiceRole)) {
+    return "supabase";
+  }
+
+  return "disabled";
+}
 
 /**
- * Resolves the active StorageProvider singleton based on environment configuration.
+ * Resolves the active StorageProvider based on environment configuration.
  *
  * Evaluation Order:
- * 1. process.env.STORAGE_MODE === "local" -> LocalDevStorageProvider
- * 2. process.env.STORAGE_MODE === "supabase" (or active SUPABASE_SERVICE_ROLE_KEY) -> SupabaseStorageProvider
- * 3. Default fallback: DisabledStorageProvider ($0 invariant, metadata-only mode)
+ * 1. Explicit overrideMode (throws if "local" is requested on Cloudflare Workers)
+ * 2. STORAGE_MODE / VITE_STORAGE_MODE ("disabled", "supabase", or Node-only "local")
+ * 3. Cloudflare Workers runtime or configured SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY -> SupabaseStorageProvider
+ * 4. Safe fallback -> DisabledStorageProvider ($0 invariant, metadata-only mode)
  */
 export function getStorageProvider(overrideMode?: StorageMode): StorageProvider {
   if (overrideMode) {
     switch (overrideMode) {
       case "local":
-        return new LocalDevStorageProvider();
+        return createLocalStorageProviderSync();
       case "supabase":
         return new SupabaseStorageProvider();
       case "disabled":
@@ -51,26 +122,45 @@ export function getStorageProvider(overrideMode?: StorageMode): StorageProvider 
     }
   }
 
-  if (activeProvider) {
+  const mode = resolveDefaultStorageMode();
+  if (!isCloudflareWorkerRuntime() && activeProvider && cachedModeKey === mode) {
     return activeProvider;
   }
 
-  const configuredMode = (
-    process.env.STORAGE_MODE ||
-    process.env.VITE_STORAGE_MODE ||
-    "disabled"
-  ).toLowerCase() as StorageMode;
-
-  if (configuredMode === "local") {
-    activeProvider = new LocalDevStorageProvider();
-  } else if (configuredMode === "supabase") {
-    activeProvider = new SupabaseStorageProvider();
+  let provider: StorageProvider;
+  if (mode === "local") {
+    provider = createLocalStorageProviderSync();
+  } else if (mode === "supabase") {
+    provider = new SupabaseStorageProvider();
   } else {
-    // Default safe $0 student mode
-    activeProvider = new DisabledStorageProvider();
+    provider = new DisabledStorageProvider();
   }
 
-  return activeProvider;
+  if (!isCloudflareWorkerRuntime()) {
+    activeProvider = provider;
+    cachedModeKey = mode;
+  }
+
+  return provider;
+}
+
+/**
+ * Async variant of getStorageProvider that uses a guarded Node-only dynamic import
+ * for LocalDevStorageProvider without bundling disk filesystem modules in Cloudflare Workers.
+ */
+export async function resolveStorageProvider(
+  overrideMode?: StorageMode,
+): Promise<StorageProvider> {
+  const mode = overrideMode ?? resolveDefaultStorageMode();
+  switch (mode) {
+    case "local":
+      return createLocalStorageProviderAsync();
+    case "supabase":
+      return new SupabaseStorageProvider();
+    case "disabled":
+    default:
+      return new DisabledStorageProvider();
+  }
 }
 
 /**
@@ -78,15 +168,16 @@ export function getStorageProvider(overrideMode?: StorageMode): StorageProvider 
  */
 export function resetStorageProvider(): void {
   activeProvider = null;
+  cachedModeKey = null;
 }
 
 /**
  * Convenient wrapper for obtaining current storage status.
  */
 export async function getStorageStatusInfo(
-  overrideMode?: StorageMode
+  overrideMode?: StorageMode,
 ): Promise<StorageStatusInfo> {
-  const provider = getStorageProvider(overrideMode);
+  const provider = await resolveStorageProvider(overrideMode);
   return provider.getStorageStatus();
 }
 
@@ -95,9 +186,9 @@ export async function getStorageStatusInfo(
  */
 export async function requestSignedUploadUrl(
   params: SignedUploadUrlParams,
-  overrideMode?: StorageMode
+  overrideMode?: StorageMode,
 ): Promise<SignedUploadResult> {
-  const provider = getStorageProvider(overrideMode);
+  const provider = await resolveStorageProvider(overrideMode);
   return provider.getSignedUploadUrl(params);
 }
 
@@ -106,9 +197,9 @@ export async function requestSignedUploadUrl(
  */
 export async function requestSignedDownloadUrl(
   params: SignedDownloadUrlParams,
-  overrideMode?: StorageMode
+  overrideMode?: StorageMode,
 ): Promise<SignedDownloadResult> {
-  const provider = getStorageProvider(overrideMode);
+  const provider = await resolveStorageProvider(overrideMode);
   return provider.getSignedDownloadUrl(params);
 }
 
@@ -117,8 +208,8 @@ export async function requestSignedDownloadUrl(
  */
 export async function deleteStorageObject(
   params: DeleteObjectParams,
-  overrideMode?: StorageMode
+  overrideMode?: StorageMode,
 ): Promise<DeleteObjectResult> {
-  const provider = getStorageProvider(overrideMode);
+  const provider = await resolveStorageProvider(overrideMode);
   return provider.deleteObject(params);
 }

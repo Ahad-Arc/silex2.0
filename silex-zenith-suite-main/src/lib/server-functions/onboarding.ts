@@ -19,7 +19,7 @@ import { z } from "zod";
 import { eq, and, isNull, ne } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 import { getServerAuthContext, AuthContextError } from "@/lib/supabase/server-context";
-import { db } from "@/db";
+import { db, getDb } from "@/db";
 import {
   workspaces,
   workspaceMembers,
@@ -155,7 +155,7 @@ export const getOnboardingStateFn = createServerFn({ method: "GET" }).handler(
       const authContext = await getServerAuthContext();
       const { userId, appUser } = authContext;
 
-      if (!db) {
+      if (!getDb()) {
         return {
           isAuthenticated: true,
           user: {
@@ -257,7 +257,7 @@ export const completeOnboardingFn = createServerFn({ method: "POST" })
     const authContext = await getServerAuthContext();
     const { userId } = authContext;
 
-    if (!db) {
+    if (!getDb()) {
       throw new AuthContextError(
         "DATABASE_ERROR",
         "Database handle is uninitialized.",

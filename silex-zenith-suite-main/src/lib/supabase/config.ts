@@ -1,7 +1,11 @@
 /**
  * SILEX 2.0 Supabase Configuration Helper
- * Safely resolves Supabase URL and Anon Key across client and server runtimes.
+ * Safely resolves Supabase URL and Anon Key across client and server runtimes,
+ * including Cloudflare Workers runtime env bindings.
  */
+
+import { getServerSecret } from "@/lib/server-env";
+import { stripWrappingQuotes } from "@/lib/url-utils";
 
 export function getSupabaseEnv() {
   // Check Vite / import.meta.env
@@ -14,21 +18,24 @@ export function getSupabaseEnv() {
       ? import.meta.env.VITE_SUPABASE_ANON_KEY
       : undefined;
 
-  // Fallback to process.env / NEXT_PUBLIC_ / standard Supabase variables
-  if (!url && typeof process !== "undefined" && process.env) {
+  // Fallback to Cloudflare Worker secrets or process.env
+  if (!url) {
     url =
-      process.env.VITE_SUPABASE_URL ||
-      process.env.NEXT_PUBLIC_SUPABASE_URL ||
-      process.env.SUPABASE_URL;
+      getServerSecret("VITE_SUPABASE_URL") ||
+      getServerSecret("NEXT_PUBLIC_SUPABASE_URL") ||
+      getServerSecret("SUPABASE_URL");
   }
-  if (!anonKey && typeof process !== "undefined" && process.env) {
+  if (!anonKey) {
     anonKey =
-      process.env.VITE_SUPABASE_ANON_KEY ||
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      process.env.SUPABASE_ANON_KEY;
+      getServerSecret("VITE_SUPABASE_ANON_KEY") ||
+      getServerSecret("NEXT_PUBLIC_SUPABASE_ANON_KEY") ||
+      getServerSecret("SUPABASE_ANON_KEY");
   }
 
-  if (!url || !anonKey) {
+  const cleanedUrl = typeof url === "string" ? stripWrappingQuotes(url) : "";
+  const cleanedAnonKey = typeof anonKey === "string" ? stripWrappingQuotes(anonKey) : "";
+
+  if (!cleanedUrl || !cleanedAnonKey) {
     if (typeof window !== "undefined") {
       console.warn(
         "[SILEX Supabase] Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY in environment variables.",
@@ -37,7 +44,7 @@ export function getSupabaseEnv() {
   }
 
   return {
-    supabaseUrl: url || "",
-    supabaseAnonKey: anonKey || "",
+    supabaseUrl: cleanedUrl,
+    supabaseAnonKey: cleanedAnonKey,
   };
 }

@@ -10,7 +10,7 @@ import { z } from "zod";
 import { eq, and, desc, sql, isNull } from "drizzle-orm";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
 import { getServerAuthContext } from "@/lib/supabase/server-context";
-import { db } from "@/db";
+import { db, getDb } from "@/db";
 import { notifications, notificationPreferences, workspaceMembers } from "@/db/schema";
 
 
@@ -44,7 +44,7 @@ export const getNotificationsFn = createServerFn({ method: "GET" })
     }): Promise<{ notifications: NotificationItem[]; unreadCount: number }> => {
       const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-      if (!db) {
+      if (!getDb()) {
         throw new Error("DATABASE_ERROR: Database client is uninitialized.");
       }
 
@@ -110,7 +110,7 @@ export const markNotificationReadFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<{ success: boolean; notificationId: string }> => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client is uninitialized.");
     }
 
@@ -154,7 +154,7 @@ export const markAllNotificationsReadFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<{ success: boolean; updatedCount: number }> => {
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client is uninitialized.");
     }
 
@@ -196,7 +196,7 @@ export const createNotificationFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<NotificationItem> => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client is uninitialized.");
     }
 
@@ -286,7 +286,7 @@ export const getNotificationPreferencesFn = createServerFn({ method: "GET" })
       ? await requireWorkspaceAccess({ workspaceId: data.workspaceId })
       : await getServerAuthContext();
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client is uninitialized.");
     }
 
@@ -347,7 +347,7 @@ export const updateNotificationPreferencesFn = createServerFn({ method: "POST" }
       ? await requireWorkspaceAccess({ workspaceId: data.workspaceId })
       : await getServerAuthContext();
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client is uninitialized.");
     }
 

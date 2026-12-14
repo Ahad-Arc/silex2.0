@@ -20,7 +20,8 @@ import { z } from "zod";
 import { eq, and, desc, sql } from "drizzle-orm";
 import crypto from "node:crypto";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
-import { db } from "@/db";
+import { getDb, getDatabaseUrl, db } from "@/db";
+import { getServerSecret } from "@/lib/server-env";
 import { apiKeys, users } from "@/db/schema";
 
 // ============================================================================
@@ -120,7 +121,7 @@ export const getApiKeysFn = createServerFn({ method: "GET" })
       requiredRole: "member",
     });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client is uninitialized.");
     }
 
@@ -192,7 +193,7 @@ export const createApiKeyFn = createServerFn({ method: "POST" })
         requiredRole: "admin",
       });
 
-      if (!db) {
+      if (!getDb()) {
         throw new Error("DATABASE_ERROR: Database client is uninitialized.");
       }
 
@@ -252,7 +253,7 @@ export const revokeApiKeyFn = createServerFn({ method: "POST" })
       requiredRole: "admin",
     });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client is uninitialized.");
     }
 
@@ -287,7 +288,7 @@ export const getSecurityOverviewFn = createServerFn({ method: "GET" })
       requiredRole: "member",
     });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client is uninitialized.");
     }
 
@@ -355,19 +356,21 @@ export const getDeploymentReadinessFn = createServerFn({ method: "GET" })
       requiredRole: "member",
     });
 
-    const isDbConfigured = !!process.env.DATABASE_URL;
+    const databaseUrl = getDatabaseUrl();
+    const isDbConfigured = !!databaseUrl;
     let dbStatus: "connected" | "unconfigured" | "error" = isDbConfigured ? "connected" : "unconfigured";
-    if (isDbConfigured && !db) {
+    if (isDbConfigured && !getDb()) {
       dbStatus = "error";
     }
 
-    const storageMode = (process.env.STORAGE_MODE || "disabled") as "disabled" | "local" | "supabase";
-    const isCronConfigured = !!(process.env.CRON_SECRET && process.env.CRON_SECRET.trim().length > 0);
-    const isAiConfigured = !!(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY);
-    const isBillingLive = !!process.env.STRIPE_SECRET_KEY;
+    const storageMode = (getServerSecret("STORAGE_MODE") || "disabled") as "disabled" | "local" | "supabase";
+    const cronSecret = getServerSecret("CRON_SECRET");
+    const isCronConfigured = !!(cronSecret && cronSecret.trim().length > 0);
+    const isAiConfigured = !!(getServerSecret("GEMINI_API_KEY") || getServerSecret("OPENAI_API_KEY"));
+    const isBillingLive = !!getServerSecret("STRIPE_SECRET_KEY");
 
     return {
-      environment: process.env.NODE_ENV || "production",
+      environment: getServerSecret("NODE_ENV") || "production",
       serverTime: new Date().toISOString(),
       database: {
         status: dbStatus,
@@ -384,14 +387,14 @@ export const getDeploymentReadinessFn = createServerFn({ method: "GET" })
               : "Metadata-Only ($0 Invariant)",
       },
       auth: {
-        isConfigured: !!(process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL),
+        isConfigured: !!(getServerSecret("VITE_SUPABASE_URL") || getServerSecret("SUPABASE_URL")),
         provider: "supabase",
       },
       automation: {
         isCronConfigured,
       },
       ai: {
-        provider: process.env.AI_PROVIDER || "gemini",
+        provider: getServerSecret("AI_PROVIDER") || "gemini",
         isConfigured: isAiConfigured,
       },
       billing: {

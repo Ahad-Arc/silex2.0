@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
-import { db } from "@/db";
+import { db, getDb } from "@/db";
 import { invoices, invoiceItems, payments, workspaceSettings, clients, clientContacts, expenses, projects } from "@/db/schema";
 import { eq, and, isNull, desc, sql, gte, lte } from "drizzle-orm";
 
@@ -66,7 +66,7 @@ export const getInvoicesFn = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -192,7 +192,7 @@ export const getInvoiceByIdFn = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -285,7 +285,7 @@ export const createInvoiceFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -446,7 +446,7 @@ export const getPaymentsFn = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -556,7 +556,7 @@ export const createPaymentFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -673,7 +673,7 @@ export const updateInvoiceStatusFn = createServerFn({ method: "POST" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 

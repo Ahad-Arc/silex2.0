@@ -152,7 +152,9 @@ describe("SILEX 2.0 — CRM CLIENT DETAIL UI & COLLABORATION TESTS", () => {
     assert.ok(!content.includes('n: "INV-2041", d: "Sep 22"'));
     assert.ok(!content.includes("pref: async. Loom > Zoom"));
     // Must consume live backend client data
-    assert.ok(content.includes("getClientByIdFn"));
+    assert.ok(
+      content.includes("getClientHubDataFn") || content.includes("getClientByIdFn"),
+    );
     assert.ok(content.includes("realClientData?.invoices"));
     assert.ok(content.includes("realClientData?.projects"));
     assert.ok(content.includes("realClientData?.notes"));

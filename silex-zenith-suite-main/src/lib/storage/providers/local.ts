@@ -5,8 +5,7 @@
  * Never writes binary data to PostgreSQL. Enforces strict directory isolation.
  */
 
-import * as fs from "node:fs";
-import * as path from "node:path";
+import { isCloudflareWorkerRuntime } from "@/lib/server-env";
 import type {
   DeleteObjectParams,
   DeleteObjectResult,
@@ -24,6 +23,25 @@ import {
 } from "../types";
 import { verifyStoragePathTenantOwnership } from "../validation";
 
+function requireNodeBuiltins() {
+  if (typeof window !== "undefined" || isCloudflareWorkerRuntime()) {
+    throw new Error(
+      "LOCAL_STORAGE_UNAVAILABLE: Local filesystem storage is only supported in Node.js local development.",
+    );
+  }
+  const getBuiltinModule = (
+    process as unknown as { getBuiltinModule?: (id: string) => unknown }
+  )?.getBuiltinModule;
+  const fsMod = getBuiltinModule?.("fs") as typeof import("node:fs") | undefined;
+  const pathMod = getBuiltinModule?.("path") as typeof import("node:path") | undefined;
+  if (!fsMod || !pathMod) {
+    throw new Error(
+      "LOCAL_STORAGE_UNAVAILABLE: Node.js builtin 'fs' and 'path' modules are unavailable in this runtime.",
+    );
+  }
+  return { fs: fsMod, path: pathMod };
+}
+
 export class LocalDevStorageProvider implements StorageProvider {
   readonly mode = "local" as const;
   readonly isConfigured = true;
@@ -32,6 +50,7 @@ export class LocalDevStorageProvider implements StorageProvider {
   private baseDir: string;
 
   constructor(customBaseDir?: string) {
+    const { path } = requireNodeBuiltins();
     this.baseDir =
       customBaseDir ||
       process.env.LOCAL_STORAGE_DIR ||
@@ -43,6 +62,7 @@ export class LocalDevStorageProvider implements StorageProvider {
       return null;
     }
 
+    const { path } = requireNodeBuiltins();
     const cleanRelPath = storagePath.replace(/^\/+/, "");
     const absolutePath = path.resolve(this.baseDir, cleanRelPath);
 
@@ -83,6 +103,7 @@ export class LocalDevStorageProvider implements StorageProvider {
 
     // Ensure target folder exists
     try {
+      const { fs, path } = requireNodeBuiltins();
       const dir = path.dirname(targetPath);
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
@@ -120,6 +141,7 @@ export class LocalDevStorageProvider implements StorageProvider {
       };
     }
 
+    const { fs } = requireNodeBuiltins();
     const exists = fs.existsSync(targetPath);
     if (!exists) {
       return {
@@ -149,6 +171,7 @@ export class LocalDevStorageProvider implements StorageProvider {
     }
 
     try {
+      const { fs } = requireNodeBuiltins();
       if (fs.existsSync(targetPath)) {
         fs.unlinkSync(targetPath);
       }

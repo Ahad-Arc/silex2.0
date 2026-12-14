@@ -33,6 +33,9 @@ import {
   updateWorkspaceSettingsInputSchema,
   getWorkspaceMembersInputSchema,
   createWorkspaceInvitationInputSchema,
+  revokeWorkspaceInvitationInputSchema,
+  resendWorkspaceInvitationInputSchema,
+  acceptWorkspaceInvitationInputSchema,
   updateMemberRoleInputSchema,
   removeWorkspaceMemberInputSchema,
   generateInvitationToken,
@@ -40,6 +43,12 @@ import {
   ROLE_HIERARCHY,
   hexColorRegex,
 } from "../src/lib/server-functions/workspaces";
+import { getServerSecret, getRequestEvent } from "../src/lib/server-env";
+import { cleanErrorMessage } from "../src/lib/error-utils";
+import { createSupabaseAdminClient } from "../src/lib/supabase/server";
+import { requireWorkspaceAccess } from "../src/lib/auth/workspace";
+import { getRequestContext, runWithRequestContext } from "../src/lib/request-context";
+import { workspaces, workspaceMembers, workspaceInvitations } from "../src/db/schema";
 
 // ----------------------------------------------------------------------------
 // Test 1: Get Workspace Settings — Schema & Defaults Contract
@@ -563,4 +572,457 @@ test("20. SHAREABLE INVITATION LINK ARCHITECTURE — Zero SaaS Email Cost", asyn
   const url = new URL(`https://silex.app${invitationLink}`);
   const parsedToken = url.searchParams.get("invitation");
   assert.equal(parsedToken, rawToken);
+});
+
+// ----------------------------------------------------------------------------
+// Test 21: Viewer Role Support & Hierarchy Matrix
+// ----------------------------------------------------------------------------
+test("21. VIEWER ROLE SUPPORT — Hierarchy Rank & Schema Validation", async () => {
+  assert.equal(ROLE_HIERARCHY["viewer"], 0);
+  assert.equal(ROLE_HIERARCHY["member"], 1);
+  assert.equal(ROLE_HIERARCHY["admin"], 2);
+  assert.equal(ROLE_HIERARCHY["owner"], 3);
+
+  const viewerInvite = createWorkspaceInvitationInputSchema.parse({
+    email: "auditor@client.com",
+    role: "viewer",
+  });
+  assert.equal(viewerInvite.role, "viewer");
+
+  const roleUpdateToViewer = updateMemberRoleInputSchema.parse({
+    memberId: "018f6730-1000-7000-8000-000000000001",
+    role: "viewer",
+  });
+  assert.equal(roleUpdateToViewer.role, "viewer");
+});
+
+// ----------------------------------------------------------------------------
+// Test 22: Revoke, Resend & Accept Invitation Schemas
+// ----------------------------------------------------------------------------
+test("22. INVITATION LIFECYCLE SCHEMAS — Revoke, Resend, and Accept Validation", async () => {
+  const validInviteId = "018f6730-1000-7000-8000-000000000099";
+  assert.equal(
+    revokeWorkspaceInvitationInputSchema.parse({ invitationId: validInviteId }).invitationId,
+    validInviteId,
+  );
+  assert.equal(
+    resendWorkspaceInvitationInputSchema.parse({
+      invitationId: validInviteId,
+      origin: "https://silex.app",
+    }).origin,
+    "https://silex.app",
+  );
+  assert.throws(() => {
+    revokeWorkspaceInvitationInputSchema.parse({ invitationId: "bad-id" });
+  }, z.ZodError);
+
+  assert.equal(
+    acceptWorkspaceInvitationInputSchema.parse({ inviteToken: "abc123" }).inviteToken,
+    "abc123",
+  );
+  assert.equal(acceptWorkspaceInvitationInputSchema.parse({}).inviteToken, undefined);
+});
+
+// ----------------------------------------------------------------------------
+// Test 23: Cloudflare Runtime Secret Resolution Priority
+// ----------------------------------------------------------------------------
+test("23. CLOUDFLARE RUNTIME ENV — Resolves Request Context, Nitro __env__, and process.env", async () => {
+  const storageKey = Symbol.for("tanstack-start:event-storage");
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  const prevStorage = (globalThis as any)[storageKey];
+  const prevGlobalEnv = (globalThis as any).__env__;
+  const prevProcVal = process.env.TEST_CF_SECRET;
+
+  try {
+    process.env.TEST_CF_SECRET = "from-process-env";
+    assert.equal(getServerSecret("TEST_CF_SECRET"), "from-process-env");
+
+    (globalThis as any).__env__ = { TEST_CF_SECRET: "from-nitro-global-env" };
+    assert.equal(getServerSecret("TEST_CF_SECRET"), "from-nitro-global-env");
+
+    const als = new AsyncLocalStorage();
+    (globalThis as any)[storageKey] = als;
+    als.run(
+      {
+        h3Event: {
+          req: { runtime: { cloudflare: { env: { TEST_CF_SECRET: "from-h3-runtime-env" } } } },
+        },
+      },
+      () => {
+        const event = getRequestEvent();
+        assert.equal(event?.context?.cloudflare?.env?.TEST_CF_SECRET, "from-h3-runtime-env");
+        assert.equal(getServerSecret("TEST_CF_SECRET"), "from-h3-runtime-env");
+      },
+    );
+  } finally {
+    if (prevStorage === undefined) delete (globalThis as any)[storageKey];
+    else (globalThis as any)[storageKey] = prevStorage;
+    if (prevGlobalEnv === undefined) delete (globalThis as any).__env__;
+    else (globalThis as any).__env__ = prevGlobalEnv;
+    if (prevProcVal === undefined) delete process.env.TEST_CF_SECRET;
+    else process.env.TEST_CF_SECRET = prevProcVal;
+  }
+});
+
+// ----------------------------------------------------------------------------
+// Test 24: Clean Error Message Extraction (No Raw HTML Leaks)
+// ----------------------------------------------------------------------------
+test("24. ERROR SANITIZATION — Strips Raw HTML Error Pages & Unwraps JSON", async () => {
+  const rawHtml =
+    "<!doctype html><html><head><title>This page didn't load</title></head><body><h1>This page didn't load</h1></body></html>";
+  const cleanedHtml = cleanErrorMessage(new Error(rawHtml));
+  assert.equal(cleanedHtml.includes("<!doctype html"), false);
+  assert.equal(cleanedHtml.includes("<html>"), false);
+  assert.ok(cleanedHtml.length > 10);
+
+  const jsonErr = JSON.stringify({ error: "DATABASE_ERROR", message: "Database unreachable" });
+  assert.equal(cleanErrorMessage(new Error(jsonErr)), "Database unreachable");
+});
+
+// ----------------------------------------------------------------------------
+// Test 25: Lazy Supabase Admin Client Initialization
+// ----------------------------------------------------------------------------
+test("25. SUPABASE ADMIN CLIENT — Lazy Resolution & Safe Null When Unconfigured", async () => {
+  const prevServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  try {
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const unconfiguredClient = createSupabaseAdminClient();
+    assert.equal(unconfiguredClient, null);
+  } finally {
+    if (prevServiceKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
+  }
+});
+
+// ----------------------------------------------------------------------------
+// Test 26: Default Workspace Auto-Provisioning — 23505 Slug Recovery & ALS Cache
+// ----------------------------------------------------------------------------
+test("26. WORKSPACE AUTO-PROVISIONING — Recovers from 23505 idx_workspaces_slug_active and updates AsyncLocalStorage", async () => {
+  const userId = "57dc568f-1111-4111-8111-111111111111";
+  const existingWorkspace = {
+    id: "ws-existing-57dc568f",
+    name: "Papa Ji's Workspace",
+    slug: "papa-ji-57dc568f",
+    logoUrl: null,
+    ownerId: userId,
+    planTier: "free",
+    isActive: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    deletedAt: null,
+  };
+
+  let workspaceLookupCount = 0;
+  let workspaceInsertAttempts = 0;
+  let memberUpsertConflictUsed = false;
+  let memberLookupCount = 0;
+  const linkedMembers: Array<Record<string, unknown>> = [];
+
+  const mockAuthContext = {
+    authUser: { id: userId, email: "papaji@example.com" } as any,
+    userId,
+    appUser: {
+      id: userId,
+      email: "papaji@example.com",
+      fullName: "Papa Ji",
+      avatarUrl: null,
+      emailVerifiedAt: null,
+      isActive: true,
+      isSuperAdmin: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as any,
+  };
+
+  const thenableRows = (rows: unknown[]) => ({
+    then(onFulfilled: (v: unknown[]) => unknown, onRejected?: (e: unknown) => unknown) {
+      return Promise.resolve(rows).then(onFulfilled, onRejected);
+    },
+    limit() {
+      return Promise.resolve(rows);
+    },
+  });
+
+  const mockDb = {
+    select() {
+      return {
+        from(table: unknown) {
+          if (table === workspaceInvitations) {
+            return {
+              where() {
+                return thenableRows([]);
+              },
+            };
+          }
+          if (table === workspaceMembers) {
+            return {
+              innerJoin() {
+                return {
+                  where() {
+                    memberLookupCount += 1;
+                    return thenableRows([]);
+                  },
+                };
+              },
+              where() {
+                // Active members check inside resolveExistingWorkspaceBySlug -> none yet
+                return thenableRows([]);
+              },
+            };
+          }
+          if (table === workspaces) {
+            return {
+              where() {
+                workspaceLookupCount += 1;
+                // First lookup (pre-check) simulates race miss so insert() is forced and throws 23505;
+                // second lookup (23505 catch recovery) finds the orphaned existing workspace.
+                const rows = workspaceLookupCount === 1 ? [] : [existingWorkspace];
+                return thenableRows(rows);
+              },
+            };
+          }
+          return {
+            where() {
+              return thenableRows([]);
+            },
+          };
+        },
+      };
+    },
+    insert(table: unknown) {
+      return {
+        values(vals: Record<string, unknown>) {
+          if (table === workspaces) {
+            workspaceInsertAttempts += 1;
+            return {
+              returning() {
+                const pgErr = Object.assign(
+                  new Error('duplicate key value violates unique constraint "idx_workspaces_slug_active"'),
+                  {
+                    code: "23505",
+                    constraint_name: "idx_workspaces_slug_active",
+                  },
+                );
+                const drizzleErr = Object.assign(new Error("Failed query: insert into workspaces"), {
+                  cause: pgErr,
+                });
+                return Promise.reject(drizzleErr);
+              },
+            };
+          }
+          if (table === workspaceMembers) {
+            const memberRow = {
+              id: "wm-linked-owner-1",
+              workspaceId: vals.workspaceId,
+              userId: vals.userId,
+              role: "owner",
+              customRoleId: null,
+              jobTitle: null,
+              hourlyRateCents: null,
+              status: "active",
+              joinedAt: new Date(),
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            };
+            return {
+              onConflictDoUpdate() {
+                memberUpsertConflictUsed = true;
+                return {
+                  returning() {
+                    linkedMembers.push(memberRow);
+                    return Promise.resolve([memberRow]);
+                  },
+                };
+              },
+              returning() {
+                linkedMembers.push(memberRow);
+                return Promise.resolve([memberRow]);
+              },
+            };
+          }
+          return {
+            returning() {
+              return Promise.resolve([]);
+            },
+          };
+        },
+      };
+    },
+  } as any;
+
+  await runWithRequestContext({}, async () => {
+    const reqCtx = getRequestContext();
+    assert.ok(reqCtx, "Expected active AsyncLocalStorage request context");
+    reqCtx.prefetchedWorkspaces = [];
+
+    const firstResult = await requireWorkspaceAccess(
+      {},
+      {
+        getServerAuthContext: async () => mockAuthContext,
+        getDb: () => mockDb,
+      },
+    );
+
+    assert.equal(workspaceInsertAttempts, 1, "Should have hit and recovered from 23505 on first insert");
+    assert.equal(memberUpsertConflictUsed, true, "Should link owner membership via onConflictDoUpdate");
+    assert.equal(linkedMembers.length, 1);
+    assert.equal(firstResult.workspaceId, existingWorkspace.id);
+    assert.equal(firstResult.workspace.slug, "papa-ji-57dc568f");
+    assert.equal(firstResult.memberRole, "owner");
+
+    // Verify AsyncLocalStorage prefetchedWorkspaces was updated for the current request
+    assert.equal(reqCtx.prefetchedWorkspaces?.length, 1);
+    assert.equal((reqCtx.prefetchedWorkspaces?.[0].workspace as any).id, existingWorkspace.id);
+
+    // Subsequent call in the same request should resolve from prefetchedWorkspaces without querying DB again
+    const prevMemberLookups = memberLookupCount;
+    const secondResult = await requireWorkspaceAccess(
+      {},
+      {
+        getServerAuthContext: async () => mockAuthContext,
+        getDb: () => mockDb,
+      },
+    );
+    assert.equal(secondResult.workspaceId, existingWorkspace.id);
+    assert.equal(memberLookupCount, prevMemberLookups, "Second call in same request must use ALS cache");
+  });
+});
+
+// ----------------------------------------------------------------------------
+// Test 27: Default Workspace Slug Collision With Another Owner — Random Suffix Retry
+// ----------------------------------------------------------------------------
+test("27. WORKSPACE AUTO-PROVISIONING — Retries with random suffix when slug is owned by another user with active members", async () => {
+  const userId = "57dc568f-2222-4222-8222-222222222222";
+  const otherUserWorkspace = {
+    id: "ws-other-user",
+    name: "Alex's Workspace",
+    slug: "alex-57dc568f",
+    logoUrl: null,
+    ownerId: "99999999-9999-4999-8999-999999999999",
+    planTier: "free",
+    isActive: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    deletedAt: null,
+  };
+
+  const insertedSlugs: string[] = [];
+
+  const mockAuthContext = {
+    authUser: { id: userId, email: "alex@example.com" } as any,
+    userId,
+    appUser: {
+      id: userId,
+      email: "alex@example.com",
+      fullName: "Alex",
+      avatarUrl: null,
+      emailVerifiedAt: null,
+      isActive: true,
+      isSuperAdmin: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as any,
+  };
+
+  const thenableRows = (rows: unknown[]) => ({
+    then(onFulfilled: (v: unknown[]) => unknown, onRejected?: (e: unknown) => unknown) {
+      return Promise.resolve(rows).then(onFulfilled, onRejected);
+    },
+    limit() {
+      return Promise.resolve(rows);
+    },
+  });
+
+  const mockDb = {
+    select() {
+      return {
+        from(table: unknown) {
+          if (table === workspaceInvitations) {
+            return { where: () => thenableRows([]) };
+          }
+          if (table === workspaceMembers) {
+            return {
+              innerJoin: () => ({ where: () => thenableRows([]) }),
+              where: () =>
+                thenableRows([
+                  {
+                    id: "wm-other-owner",
+                    workspaceId: otherUserWorkspace.id,
+                    userId: otherUserWorkspace.ownerId,
+                    role: "owner",
+                    status: "active",
+                  },
+                ]),
+            };
+          }
+          if (table === workspaces) {
+            return { where: () => thenableRows([otherUserWorkspace]) };
+          }
+          return { where: () => thenableRows([]) };
+        },
+      };
+    },
+    insert(table: unknown) {
+      return {
+        values(vals: Record<string, unknown>) {
+          if (table === workspaces) {
+            insertedSlugs.push(String(vals.slug));
+            return {
+              returning() {
+                return Promise.resolve([
+                  {
+                    id: "ws-new-random-suffix",
+                    name: vals.name,
+                    slug: vals.slug,
+                    logoUrl: null,
+                    ownerId: vals.ownerId,
+                    planTier: "free",
+                    isActive: true,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                    deletedAt: null,
+                  },
+                ]);
+              },
+            };
+          }
+          if (table === workspaceMembers) {
+            const memberRow = {
+              id: "wm-new-owner",
+              workspaceId: vals.workspaceId,
+              userId: vals.userId,
+              role: "owner",
+              customRoleId: null,
+              jobTitle: null,
+              hourlyRateCents: null,
+              status: "active",
+              joinedAt: new Date(),
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            };
+            return {
+              onConflictDoUpdate() {
+                return { returning: () => Promise.resolve([memberRow]) };
+              },
+              returning: () => Promise.resolve([memberRow]),
+            };
+          }
+          return { returning: () => Promise.resolve([]) };
+        },
+      };
+    },
+  } as any;
+
+  const result = await requireWorkspaceAccess(
+    {},
+    {
+      getServerAuthContext: async () => mockAuthContext,
+      getDb: () => mockDb,
+    },
+  );
+
+  assert.equal(insertedSlugs.length, 1);
+  assert.notEqual(insertedSlugs[0], "alex-57dc568f");
+  assert.match(insertedSlugs[0], /^alex-[0-9a-f]{6}$/);
+  assert.equal(result.workspaceId, "ws-new-random-suffix");
+  assert.equal(result.memberRole, "owner");
 });

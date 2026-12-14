@@ -9,7 +9,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { eq, and, sql, desc, isNull } from "drizzle-orm";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
-import { db } from "@/db";
+import { db, getDb } from "@/db";
 import { aiConversations, aiMessages, aiMemory, aiToolCalls } from "@/db/schema";
 import { getAIConfig, getAIProvider, normalizeText } from "@/lib/ai";
 import { ZENITH_TOOLS, getToolDefinitionsPrompt } from "@/lib/ai/tools";
@@ -59,7 +59,7 @@ export const queryZenithFn = createServerFn({ method: "POST" })
     // 1. Session & Workspace Authorization Boundary
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client is uninitialized.");
     }
 
@@ -307,7 +307,7 @@ export const getZenithConversationsFn = createServerFn({ method: "GET" })
   .handler(async ({ data }): Promise<{ conversations: ZenithConversationItem[] }> => {
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client is uninitialized.");
     }
 
@@ -358,7 +358,7 @@ export const getZenithConversationMessagesFn = createServerFn({ method: "GET" })
     }): Promise<{ conversationId: string; messages: ZenithMessageItem[] }> => {
       const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-      if (!db) {
+      if (!getDb()) {
         throw new Error("DATABASE_ERROR: Database client is uninitialized.");
       }
 

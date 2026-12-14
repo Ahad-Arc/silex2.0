@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { eq, and, isNull, ilike, or, desc, sql } from "drizzle-orm";
-import { db } from "@/db";
+import { db, getDb } from "@/db";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
 import { projects, tasks } from "@/db/schema/projects";
 import { documents } from "@/db/schema/documents";
@@ -54,7 +54,7 @@ export const globalSearchFn = createServerFn({ method: "GET" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database connection is uninitialized.");
     }
 

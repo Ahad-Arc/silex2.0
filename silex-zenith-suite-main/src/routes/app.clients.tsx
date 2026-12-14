@@ -6,12 +6,14 @@ import {
   Plus,
   ArrowUpRight,
   ArrowDownRight,
-  MoreHorizontal,
   Loader2,
   Building2,
+  AlertCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { getClientsFn, createClientFn } from "@/lib/server-functions/crm";
+import { cleanErrorMessage } from "@/lib/error-utils";
+import { normalizeWebsiteUrl } from "@/lib/url-utils";
 
 export const Route = createFileRoute("/app/clients")({
   head: () => ({
@@ -51,8 +53,10 @@ interface ClientItem {
 function Clients() {
   const [clientsList, setClientsList] = useState<ClientItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [activeTab, setActiveTab] = useState<string>("All");
 
@@ -67,6 +71,7 @@ function Clients() {
   const loadClients = async () => {
     try {
       setIsLoading(true);
+      setErrorMsg(null);
       const dbClients = await getClientsFn();
 
       if (dbClients && dbClients.length > 0) {
@@ -87,8 +92,8 @@ function Clients() {
       } else {
         setClientsList([]);
       }
-    } catch {
-      setClientsList([]);
+    } catch (err) {
+      setErrorMsg(cleanErrorMessage(err, "Failed to load clients from workspace database."));
     } finally {
       setIsLoading(false);
     }
@@ -100,9 +105,25 @@ function Clients() {
 
   const handleCreateClient = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSubmitError(null);
+
     if (!companyName.trim()) {
-      toast.error("Company name is required");
+      const msg = "Company name is required";
+      setSubmitError(msg);
+      toast.error(msg);
       return;
+    }
+
+    let normalizedWebsite: string | undefined;
+    if (website.trim()) {
+      try {
+        normalizedWebsite = normalizeWebsiteUrl(website) ?? undefined;
+      } catch (err) {
+        const msg = cleanErrorMessage(err, "Please enter a valid website URL.");
+        setSubmitError(msg);
+        toast.error(msg);
+        return;
+      }
     }
 
     try {
@@ -112,25 +133,28 @@ function Clients() {
           companyName: companyName.trim(),
           contactName: contactName.trim() || undefined,
           contactEmail: contactEmail.trim() || undefined,
-          website: website.trim() || undefined,
+          website: normalizedWebsite,
           status,
         },
       });
 
       toast.success(`Client "${res.client.companyName}" created!`);
-      setIsModalOpen(false);
 
-      // Reset form
+      // Reset form & close modal
       setCompanyName("");
       setContactName("");
       setContactEmail("");
       setWebsite("");
       setStatus("Active");
+      setSubmitError(null);
+      setIsModalOpen(false);
 
-      // Reload clients list
-      loadClients();
+      // Reload clients list cleanly
+      await loadClients();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to create client");
+      const msg = cleanErrorMessage(err, "Failed to create client. Please try again.");
+      setSubmitError(msg);
+      toast.error(msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -178,12 +202,22 @@ function Clients() {
           </p>
         </div>
         <button
-          onClick={() => setIsModalOpen(true)}
+          onClick={() => {
+            setSubmitError(null);
+            setIsModalOpen(true);
+          }}
           className="inline-flex items-center gap-1.5 rounded-xl bg-primary text-primary-foreground px-3 py-2 text-[13px] font-medium shadow-float hover:bg-primary/90 transition"
         >
           <Plus className="h-3.5 w-3.5" /> Add client
         </button>
       </div>
+
+      {errorMsg && (
+        <div className="flex items-center gap-2 rounded-2xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-[13px] text-destructive">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
 
       {/* Stats */}
       <div className="grid gap-4 md:grid-cols-4">
@@ -234,13 +268,13 @@ function Clients() {
 
       {/* Table */}
       <div className="rounded-3xl border border-border/70 bg-card/70 overflow-hidden">
-        <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1.4fr)_minmax(0,1fr)_100px_120px_40px] gap-3 px-5 py-3 border-b border-border/60 text-[11px] uppercase tracking-widest text-muted-foreground">
+        <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1.4fr)_minmax(0,1fr)_90px_110px_115px] gap-3 px-5 py-3 border-b border-border/60 text-[11px] uppercase tracking-widest text-muted-foreground">
           <div>Client</div>
           <div>Contact</div>
           <div className="text-right">Revenue</div>
           <div className="text-center">Invoices</div>
           <div>Status</div>
-          <div />
+          <div className="text-right">Hub</div>
         </div>
         <div className="divide-y divide-border/60">
           {isLoading && clientsList.length === 0 ? (
@@ -259,7 +293,7 @@ function Clients() {
                 key={c.id}
                 to="/app/clients/$id"
                 params={{ id: c.id }}
-                className="grid grid-cols-[minmax(0,2fr)_minmax(0,1.4fr)_minmax(0,1fr)_100px_120px_40px] items-center gap-3 px-5 py-4 hover:bg-muted/40 transition group"
+                className="grid grid-cols-[minmax(0,2fr)_minmax(0,1.4fr)_minmax(0,1fr)_90px_110px_115px] items-center gap-3 px-5 py-4 hover:bg-muted/40 transition group"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-primary to-violet text-primary-foreground text-[12px] font-semibold">
@@ -270,7 +304,7 @@ function Clients() {
                       .slice(0, 2)}
                   </span>
                   <div className="min-w-0">
-                    <div className="truncate text-[14px] font-medium flex items-center gap-1.5">
+                    <div className="truncate text-[14px] font-medium flex items-center gap-1.5 group-hover:text-primary transition">
                       {c.n}
                     </div>
                     <div className="truncate text-[11px] text-muted-foreground">
@@ -309,7 +343,11 @@ function Clients() {
                     {c.status}
                   </span>
                 </div>
-                <MoreHorizontal className="h-4 w-4 text-muted-foreground opacity-0 group-hover:opacity-100 transition" />
+                <div className="flex justify-end">
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-border/80 bg-background/80 px-2.5 py-1 text-[11.5px] font-medium text-foreground group-hover:border-violet/50 group-hover:text-primary transition">
+                    Open Hub <ArrowUpRight className="h-3 w-3" />
+                  </span>
+                </div>
               </Link>
             ))
           )}
@@ -335,6 +373,12 @@ function Clients() {
             </div>
 
             <form onSubmit={handleCreateClient} className="space-y-3.5">
+              {submitError && (
+                <div className="flex items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-[12px] text-destructive">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{submitError}</span>
+                </div>
+              )}
               <div>
                 <label className="block text-[12px] font-medium text-muted-foreground mb-1">
                   Company Name *

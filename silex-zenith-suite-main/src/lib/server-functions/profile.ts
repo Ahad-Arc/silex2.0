@@ -17,8 +17,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
-import { getServerAuthContext } from "@/lib/supabase/server-context";
-import { db } from "@/db";
+import type { User } from "@supabase/supabase-js";
+import { getServerAuthContext, ensureAppUserFromAuth } from "@/lib/supabase/server-context";
+import { getDb } from "@/db";
 import { users, userPreferences, workspaceMembers } from "@/db/schema";
 
 // ============================================================================
@@ -129,19 +130,21 @@ export interface UserProfileResponse {
 }
 
 // ============================================================================
-// Internal Helper: Fetch user profile with safe projections
+// Internal Helper: Fetch user profile with safe projections & auto-provisioning
 // ============================================================================
 
 export async function getUserProfileInternal(
   userId: string,
   workspaceId?: string,
+  authUser?: User,
 ): Promise<UserProfileResponse> {
-  if (!db) {
-    throw new Error("Database client is uninitialized.");
+  const database = getDb();
+  if (!database) {
+    throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
   }
 
   // 1. Explicitly select only non-sensitive columns from users
-  const userRows = await db
+  let userRows = await database
     .select({
       id: users.id,
       email: users.email,
@@ -155,18 +158,56 @@ export async function getUserProfileInternal(
     .where(eq(users.id, userId))
     .limit(1);
 
+  // Auto-provision default profile from Supabase Auth metadata if missing
+  if (userRows.length === 0 && authUser) {
+    const provisioned = await ensureAppUserFromAuth(authUser, database);
+    userRows = [
+      {
+        id: provisioned.id,
+        email: provisioned.email,
+        fullName: provisioned.fullName,
+        avatarUrl: provisioned.avatarUrl,
+        emailVerifiedAt: provisioned.emailVerifiedAt,
+        createdAt: provisioned.createdAt,
+        updatedAt: provisioned.updatedAt,
+      },
+    ];
+  }
+
   if (userRows.length === 0) {
     throw new Error("USER_NOT_FOUND: User profile record does not exist.");
   }
 
   const user = userRows[0];
 
-  // 2. Query user preferences
-  const prefRows = await db
+  // 2. Query user preferences (auto-create default preferences row if absent)
+  let prefRows = await database
     .select()
     .from(userPreferences)
     .where(eq(userPreferences.userId, userId))
     .limit(1);
+
+  if (prefRows.length === 0) {
+    try {
+      const [createdPref] = await database
+        .insert(userPreferences)
+        .values({
+          userId,
+          theme: "dark",
+          timezone: "UTC",
+          locale: "en-US",
+          keyboardShortcutsEnabled: true,
+          uiConfig: {},
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (createdPref) {
+        prefRows = [createdPref];
+      }
+    } catch {
+      // Safe fallback to defaults if preferences insert races
+    }
+  }
 
   const pref = prefRows[0] || null;
   const uiConfig = (pref?.uiConfig as Record<string, unknown>) || {};
@@ -176,7 +217,7 @@ export async function getUserProfileInternal(
   let memberRole: string | null = null;
 
   if (workspaceId) {
-    const memberRows = await db
+    const memberRows = await database
       .select({
         jobTitle: workspaceMembers.jobTitle,
         role: workspaceMembers.role,
@@ -196,7 +237,7 @@ export async function getUserProfileInternal(
       memberRole = memberRows[0].role;
     }
   } else {
-    const memberRows = await db
+    const memberRows = await database
       .select({
         jobTitle: workspaceMembers.jobTitle,
         role: workspaceMembers.role,
@@ -270,7 +311,7 @@ export const getUserProfileFn = createServerFn({ method: "GET" })
     }
 
     const auth = await getServerAuthContext();
-    return await getUserProfileInternal(auth.userId, data?.workspaceId);
+    return await getUserProfileInternal(auth.userId, data?.workspaceId, auth.authUser);
   });
 
 /**
@@ -288,12 +329,13 @@ export const updateUserProfileFn = createServerFn({ method: "POST" })
     const auth = await getServerAuthContext();
     const userId = auth.userId;
 
-    if (!db) {
-      throw new Error("Database client is uninitialized.");
+    const database = getDb();
+    if (!database) {
+      throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
     }
 
     // Atomic update across users, user_preferences, and workspace_members
-    await db.transaction(async (tx) => {
+    await database.transaction(async (tx) => {
       // 1. Update users table if fullName or avatarUrl is provided
       const userUpdates: {
         fullName?: string;
@@ -377,5 +419,5 @@ export const updateUserProfileFn = createServerFn({ method: "POST" })
       }
     });
 
-    return await getUserProfileInternal(userId, data.workspaceId);
+    return await getUserProfileInternal(userId, data.workspaceId, auth.authUser);
   });

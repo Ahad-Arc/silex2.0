@@ -1,7 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
-import { db } from "@/db";
+import { normalizeWebsiteUrl } from "@/lib/url-utils";
+import { db, getDb } from "@/db";
 import {
   clients,
   clientContacts,
@@ -127,7 +128,7 @@ export const getClientsFn = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -210,7 +211,7 @@ export const getClientByIdFn = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -386,11 +387,13 @@ export const createClientFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
     const { publishDomainEvent } = await import("@/lib/events");
+
+    const normalizedWebsite = normalizeWebsiteUrl(data.website);
 
     return await db.transaction(async (tx) => {
       // Insert client record
@@ -399,7 +402,7 @@ export const createClientFn = createServerFn({ method: "POST" })
         .values({
           workspaceId: auth.workspaceId,
           companyName: data.companyName.trim(),
-          website: data.website ? data.website.trim() : null,
+          website: normalizedWebsite,
           status: data.status || "Active",
           billingAddress: data.billingAddress || {},
           shippingAddress: data.shippingAddress || {},
@@ -486,7 +489,7 @@ export const updateClientFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -511,7 +514,7 @@ export const updateClientFn = createServerFn({ method: "POST" })
     };
 
     if (data.companyName !== undefined) updatePayload.companyName = data.companyName.trim();
-    if (data.website !== undefined) updatePayload.website = data.website?.trim() || null;
+    if (data.website !== undefined) updatePayload.website = normalizeWebsiteUrl(data.website);
     if (data.status !== undefined) updatePayload.status = data.status.trim();
     if (data.billingAddress !== undefined) updatePayload.billingAddress = data.billingAddress;
     if (data.shippingAddress !== undefined) updatePayload.shippingAddress = data.shippingAddress;
@@ -576,7 +579,7 @@ export const deleteClientFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -661,7 +664,7 @@ export const createClientNoteFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -737,7 +740,7 @@ export const togglePinClientNoteFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -825,7 +828,7 @@ export const deleteClientNoteFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("Database client is uninitialized.");
     }
 
@@ -893,7 +896,7 @@ export const createClientContactFn = createServerFn({ method: "POST" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database connection is not available.");
     }
 
@@ -986,7 +989,7 @@ export const updateClientContactFn = createServerFn({ method: "POST" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database connection is not available.");
     }
 
@@ -1076,7 +1079,7 @@ export const deleteClientContactFn = createServerFn({ method: "POST" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database connection is not available.");
     }
 
@@ -1163,7 +1166,7 @@ export const setPrimaryClientContactFn = createServerFn({ method: "POST" })
 
     const auth = await requireWorkspaceAccess({ workspaceId: data.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database connection is not available.");
     }
 

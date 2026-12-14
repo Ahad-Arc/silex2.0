@@ -21,6 +21,7 @@ import {
   Cpu,
 } from "lucide-react";
 import { toast } from "sonner";
+import { cleanErrorMessage } from "@/lib/error-utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -43,6 +44,11 @@ import {
   deleteAttachmentFn,
   getAttachmentDownloadUrlFn,
 } from "@/lib/server-functions/documents";
+import {
+  summarizeDocumentFn,
+  type DocumentSummaryData,
+} from "@/lib/server-functions/document-summary";
+import { DocumentSummaryContent } from "@/components/silex/documents/document-summary-panel";
 import { AttachFileModal } from "@/components/silex/documents/attach-file-modal";
 import { Plus, Download } from "lucide-react";
 
@@ -125,6 +131,12 @@ function DocumentDetailPage() {
   const [isDeletingAttachment, setIsDeletingAttachment] = useState<boolean>(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
+  // AI Summary state
+  const [isGeneratingSummary, setIsGeneratingSummary] = useState<boolean>(false);
+  const [summaryData, setSummaryData] = useState<DocumentSummaryData | null>(null);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [summaryBinaryNotice, setSummaryBinaryNotice] = useState<string | undefined>(undefined);
+
   // Initial data loader
   const loadDocument = useCallback(async () => {
     if (!id) return;
@@ -175,9 +187,7 @@ function DocumentDetailPage() {
 
       setFoldersList(foldersRes || []);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to load document from workspace database."
-      );
+      setErrorMsg(cleanErrorMessage(err, "Failed to load document from workspace database."));
     } finally {
       setIsLoading(false);
     }
@@ -357,6 +367,35 @@ function DocumentDetailPage() {
     const words = bodyText.trim() ? bodyText.trim().split(/\s+/).length : 0;
     return { chars, words };
   }, [bodyText]);
+
+  const handleGenerateSummary = async () => {
+    if (!id) return;
+    try {
+      setIsGeneratingSummary(true);
+      setSummaryError(null);
+      setSummaryBinaryNotice(undefined);
+      const res = await summarizeDocumentFn({ data: { documentId: id } });
+      if (res.binaryNotice) {
+        setSummaryBinaryNotice(res.binaryNotice);
+      }
+      if (res.available && res.summary) {
+        setSummaryData(res.summary);
+        toast.success("AI summary generated");
+      } else {
+        setSummaryData(null);
+        setSummaryError(
+          res.message ||
+            "AI Document Summarization is unavailable. Please verify GEMINI_API_KEY configuration.",
+        );
+      }
+    } catch (err) {
+      const msg = cleanErrorMessage(err, "Failed to generate document summary.");
+      setSummaryError(msg);
+      toast.error(msg);
+    } finally {
+      setIsGeneratingSummary(false);
+    }
+  };
 
   return (
     <div className="space-y-6 stagger">
@@ -555,6 +594,49 @@ function DocumentDetailPage() {
 
             {/* Right: Document Inspector & Properties Sidebar */}
             <div className="space-y-5">
+              {/* AI Summary Card */}
+              <div className="rounded-3xl border border-border/70 bg-gradient-to-br from-card/90 via-card/80 to-violet/10 p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[12px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-violet" /> AI Summary
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleGenerateSummary}
+                    disabled={isGeneratingSummary}
+                    className="h-7 px-2.5 rounded-lg bg-primary text-primary-foreground text-[11px] font-medium gap-1 shadow-sm"
+                  >
+                    {isGeneratingSummary ? (
+                      <>
+                        <Loader2 className="h-3 w-3 animate-spin" /> Summarizing…
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-3 w-3" />{" "}
+                        {summaryData ? "Refresh" : "Generate Summary"}
+                      </>
+                    )}
+                  </Button>
+                </div>
+
+                {!summaryData && !isGeneratingSummary && !summaryError ? (
+                  <p className="text-[12px] text-muted-foreground leading-relaxed">
+                    Click <strong>Generate Summary</strong> to extract key takeaways and action items from this document and any attached text files.
+                  </p>
+                ) : (
+                  <DocumentSummaryContent
+                    documentTitle={title || docData.title}
+                    isLoading={isGeneratingSummary}
+                    errorMsg={summaryError}
+                    binaryNotice={summaryBinaryNotice}
+                    summary={summaryData}
+                    onRetry={handleGenerateSummary}
+                    compact
+                  />
+                )}
+              </div>
+
               {/* Properties Card */}
               <div className="rounded-3xl border border-border/70 bg-card/70 p-5 space-y-4">
                 <div className="text-[12px] font-semibold uppercase tracking-wider text-muted-foreground">

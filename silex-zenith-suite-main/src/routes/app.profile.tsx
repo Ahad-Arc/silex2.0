@@ -17,6 +17,7 @@ import {
   FolderGit2,
 } from "lucide-react";
 import { useAuth } from "@/lib/supabase";
+import { cleanErrorMessage } from "@/lib/error-utils";
 import {
   getUserProfileFn,
   type UserProfileResponse,
@@ -77,11 +78,7 @@ function Profile() {
       setProfileData(data);
       setImageError(false);
     } catch (err: unknown) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : "Failed to load user profile. Please try again.";
-      setLoadError(message);
+      setLoadError(cleanErrorMessage(err, "Failed to load user profile. Please try again."));
     } finally {
       setIsLoading(false);
     }

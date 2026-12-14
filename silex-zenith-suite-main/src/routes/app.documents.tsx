@@ -16,12 +16,18 @@ import {
   Filter,
 } from "lucide-react";
 import { toast } from "sonner";
+import { cleanErrorMessage } from "@/lib/error-utils";
 import {
   getFoldersFn,
   createFolderFn,
   getDocumentsFn,
   createDocumentFn,
 } from "@/lib/server-functions/documents";
+import {
+  summarizeDocumentFn,
+  type DocumentSummaryData,
+} from "@/lib/server-functions/document-summary";
+import { DocumentSummaryModal } from "@/components/silex/documents/document-summary-panel";
 
 export const Route = createFileRoute("/app/documents")({
   head: () => ({
@@ -78,6 +84,13 @@ function DocumentsPage() {
   const [isTemplate, setIsTemplate] = useState<boolean>(false);
   const [isSubmittingDoc, setIsSubmittingDoc] = useState<boolean>(false);
 
+  // AI Document Summary Modal state
+  const [summaryTargetDoc, setSummaryTargetDoc] = useState<DocumentItem | null>(null);
+  const [isSummarizing, setIsSummarizing] = useState<boolean>(false);
+  const [summaryData, setSummaryData] = useState<DocumentSummaryData | null>(null);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [summaryBinaryNotice, setSummaryBinaryNotice] = useState<string | undefined>(undefined);
+
   const loadData = useCallback(async () => {
     try {
       setIsLoading(true);
@@ -108,9 +121,7 @@ function DocumentsPage() {
 
       setDocumentsList(fetchedDocs);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to load documents from workspace database."
-      );
+      setErrorMsg(cleanErrorMessage(err, "Failed to load documents from workspace database."));
     } finally {
       setIsLoading(false);
     }
@@ -142,7 +153,7 @@ function DocumentsPage() {
       setParentFolderId("");
       await loadData();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to create folder");
+      toast.error(cleanErrorMessage(err, "Failed to create folder"));
     } finally {
       setIsSubmittingFolder(false);
     }
@@ -177,7 +188,7 @@ function DocumentsPage() {
       setIsTemplate(false);
       await loadData();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to create document");
+      toast.error(cleanErrorMessage(err, "Failed to create document"));
     } finally {
       setIsSubmittingDoc(false);
     }
@@ -186,6 +197,33 @@ function DocumentsPage() {
   // Helper map for folder lookup
   const folderMap = new Map<string, FolderItem>();
   foldersList.forEach((f) => folderMap.set(f.id, f));
+
+  const runDocumentSummary = async (doc: DocumentItem) => {
+    setSummaryTargetDoc(doc);
+    setIsSummarizing(true);
+    setSummaryData(null);
+    setSummaryError(null);
+    setSummaryBinaryNotice(undefined);
+
+    try {
+      const res = await summarizeDocumentFn({ data: { documentId: doc.id } });
+      if (res.binaryNotice) {
+        setSummaryBinaryNotice(res.binaryNotice);
+      }
+      if (res.available && res.summary) {
+        setSummaryData(res.summary);
+      } else {
+        setSummaryError(
+          res.message ||
+            "AI Document Summarization is temporarily unavailable. Please verify GEMINI_API_KEY configuration.",
+        );
+      }
+    } catch (err) {
+      setSummaryError(cleanErrorMessage(err, "Failed to summarize document."));
+    } finally {
+      setIsSummarizing(false);
+    }
+  };
 
   // Determine view state flags
   const isWorkspaceEmpty = !isLoading && foldersList.length === 0 && documentsList.length === 0 && !searchQuery && selectedFolderId === "ALL" && templateFilter === "ALL";
@@ -336,11 +374,12 @@ function DocumentsPage() {
 
           {/* Document Items Directory Table / List */}
           <div className="rounded-3xl border border-border/70 bg-card/70 overflow-hidden shadow-sm">
-            <div className="grid grid-cols-[minmax(0,2.5fr)_minmax(0,1.2fr)_120px_140px] gap-3 px-5 py-3 border-b border-border/60 text-[11px] uppercase tracking-widest text-muted-foreground font-medium">
+            <div className="grid grid-cols-[minmax(0,2.3fr)_minmax(0,1.1fr)_110px_115px_120px] gap-3 px-5 py-3 border-b border-border/60 text-[11px] uppercase tracking-widest text-muted-foreground font-medium">
               <div>Title</div>
               <div>Folder</div>
               <div>Type</div>
               <div className="text-right">Updated</div>
+              <div className="text-right">AI Summary</div>
             </div>
 
             <div className="divide-y divide-border/60">
@@ -386,53 +425,67 @@ function DocumentsPage() {
                 documentsList.map((doc) => {
                   const folder = doc.folderId ? folderMap.get(doc.folderId) : null;
                   return (
-                    <Link
+                    <div
                       key={doc.id}
-                      to={`/app/documents/${doc.id}` as any}
-                      className="grid grid-cols-[minmax(0,2.5fr)_minmax(0,1.2fr)_120px_140px] items-center gap-3 px-5 py-4 hover:bg-muted/40 transition group cursor-pointer"
+                      className="grid grid-cols-[minmax(0,2.3fr)_minmax(0,1.1fr)_110px_115px_120px] items-center gap-3 px-5 py-4 hover:bg-muted/40 transition group"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-violet/10 text-violet text-[14px]">
-                          {doc.isTemplate ? <Sparkles className="h-4 w-4 text-violet" /> : <FileText className="h-4 w-4" />}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate text-[14px] font-medium group-hover:text-violet transition">
-                            {doc.title}
-                          </div>
-                          <div className="truncate text-[11px] text-muted-foreground">
-                            Created {new Date(doc.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+                      <Link
+                        to={`/app/documents/${doc.id}` as any}
+                        className="col-span-4 grid grid-cols-[minmax(0,2.3fr)_minmax(0,1.1fr)_110px_115px] items-center gap-3 min-w-0 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-violet/10 text-violet text-[14px]">
+                            {doc.isTemplate ? <Sparkles className="h-4 w-4 text-violet" /> : <FileText className="h-4 w-4" />}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate text-[14px] font-medium group-hover:text-violet transition">
+                              {doc.title}
+                            </div>
+                            <div className="truncate text-[11px] text-muted-foreground">
+                              Created {new Date(doc.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="min-w-0">
-                        {folder ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground truncate">
-                            <Folder className="h-3 w-3 text-violet shrink-0" />
-                            <span className="truncate">{folder.name}</span>
-                          </span>
-                        ) : (
-                          <span className="text-[12px] text-muted-foreground italic">Root</span>
-                        )}
-                      </div>
+                        <div className="min-w-0">
+                          {folder ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground truncate">
+                              <Folder className="h-3 w-3 text-violet shrink-0" />
+                              <span className="truncate">{folder.name}</span>
+                            </span>
+                          ) : (
+                            <span className="text-[12px] text-muted-foreground italic">Root</span>
+                          )}
+                        </div>
 
-                      <div>
-                        {doc.isTemplate ? (
-                          <span className="inline-flex rounded-full bg-violet/15 text-violet px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider">
-                            Template
-                          </span>
-                        ) : (
-                          <span className="inline-flex rounded-full bg-success/10 text-success px-2.5 py-0.5 text-[11px] font-medium">
-                            Document
-                          </span>
-                        )}
-                      </div>
+                        <div>
+                          {doc.isTemplate ? (
+                            <span className="inline-flex rounded-full bg-violet/15 text-violet px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider">
+                              Template
+                            </span>
+                          ) : (
+                            <span className="inline-flex rounded-full bg-success/10 text-success px-2.5 py-0.5 text-[11px] font-medium">
+                              Document
+                            </span>
+                          )}
+                        </div>
 
-                      <div className="text-right text-[12px] text-muted-foreground tabular-nums flex items-center justify-end gap-1">
-                        <Clock className="h-3 w-3 text-muted-foreground/60" />
-                        {new Date(doc.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                        <div className="text-right text-[12px] text-muted-foreground tabular-nums flex items-center justify-end gap-1">
+                          <Clock className="h-3 w-3 text-muted-foreground/60" />
+                          {new Date(doc.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                        </div>
+                      </Link>
+
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => runDocumentSummary(doc)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-border/80 bg-background/80 px-2.5 py-1.5 text-[11.5px] font-medium text-foreground hover:border-violet/50 hover:text-violet transition cursor-pointer"
+                        >
+                          <Sparkles className="h-3 w-3 text-violet" /> Summarize
+                        </button>
                       </div>
-                    </Link>
+                    </div>
                   );
                 })
               )}
@@ -609,6 +662,25 @@ function DocumentsPage() {
           </div>
         </div>
       )}
+      {/* AI Summary Modal */}
+      <DocumentSummaryModal
+        open={Boolean(summaryTargetDoc)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSummaryTargetDoc(null);
+          }
+        }}
+        documentTitle={summaryTargetDoc?.title || "Document"}
+        isLoading={isSummarizing}
+        errorMsg={summaryError}
+        binaryNotice={summaryBinaryNotice}
+        summary={summaryData}
+        onRegenerate={() => {
+          if (summaryTargetDoc) {
+            runDocumentSummary(summaryTargetDoc);
+          }
+        }}
+      />
     </div>
   );
 }

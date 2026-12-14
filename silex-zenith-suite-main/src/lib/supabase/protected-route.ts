@@ -1,5 +1,6 @@
 import { redirect } from "@tanstack/react-router";
 import { getSupabaseBrowserClient } from "./client";
+import { parseUrlSafe } from "@/lib/url-utils";
 
 /**
  * Route guard helper for TanStack Router routes.
@@ -58,19 +59,18 @@ export function sanitizeRedirectPath(
 
   // If rawPath is a full absolute URL, parse it safely and enforce origin matching
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      // In the browser, verify origin matches window.location
-      if (typeof window !== "undefined" && window.location?.origin) {
-        if (parsed.origin !== window.location.origin) {
-          return fallback;
-        }
-        targetPath = parsed.pathname + parsed.search + parsed.hash;
-      } else {
-        // Outside of browser with location, reject external absolute URLs
+    const parsed = parseUrlSafe(trimmed);
+    if (!parsed) {
+      return fallback;
+    }
+    // In the browser, verify origin matches window.location
+    if (typeof window !== "undefined" && window.location?.origin) {
+      if (parsed.origin !== window.location.origin) {
         return fallback;
       }
-    } catch {
+      targetPath = parsed.pathname + parsed.search + parsed.hash;
+    } else {
+      // Outside of browser with location, reject external absolute URLs
       return fallback;
     }
   }

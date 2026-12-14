@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
-import { db } from "@/db";
+import { db, getDb } from "@/db";
 import { invoices, payments, clients, projects } from "@/db/schema";
 import { eq, and, isNull, gte, lte, desc, sql, inArray } from "drizzle-orm";
 
@@ -57,7 +57,7 @@ export const getAnalyticsSummaryFn = createServerFn({ method: "GET" })
   .handler(async ({ data }): Promise<AnalyticsSummaryResponse> => {
     const auth = await requireWorkspaceAccess({ workspaceId: data?.workspaceId });
 
-    if (!db) {
+    if (!getDb()) {
       throw new Error("DATABASE_ERROR: Database client handle is uninitialized.");
     }
 
