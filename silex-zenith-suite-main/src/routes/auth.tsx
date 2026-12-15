@@ -23,8 +23,18 @@ function Auth() {
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [oauthProvider, setOauthProvider] = useState<"google" | "github" | null>(null);
+  const [authError, setAuthError] = useState<string | null>(
+    () => search.error_description || search.error || null,
+  );
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const queryError = search.error_description || search.error;
+    if (queryError) {
+      setAuthError(queryError);
+    }
+  }, [search.error, search.error_description]);
 
   // Parse and sanitize redirect parameter to prevent open redirects and redirect loops
   const rawTarget = search.redirect || search.redirectTo;
@@ -69,91 +79,119 @@ function Auth() {
     setAuthError(null);
     setSuccessMsg(null);
 
-    const supabase = getSupabaseBrowserClient();
+    try {
+      const supabase = getSupabaseBrowserClient();
 
-    if (mode === "signin") {
-      const { error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
-      });
+      if (mode === "signin") {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
 
-      if (error) {
-        setAuthError(error.message);
-        setAuthLoading(false);
-      } else {
-        try {
-          await acceptWorkspaceInvitationFn({ data: { inviteToken } });
-        } catch {
-          // Handled safely by workspace resolver
+        if (error) {
+          setAuthError(error.message);
+          setAuthLoading(false);
+        } else {
+          try {
+            await acceptWorkspaceInvitationFn({ data: { inviteToken } });
+          } catch {
+            // Handled safely by workspace resolver
+          }
+          navigate({ to: redirectTarget as any, replace: true });
         }
-        navigate({ to: redirectTarget as any, replace: true });
-      }
-    } else {
-      const callbackParams = new URLSearchParams();
-      if (redirectTarget && redirectTarget !== "/app") {
-        callbackParams.set("redirect", redirectTarget);
-      }
-      if (inviteToken) {
-        callbackParams.set("invite_token", inviteToken);
-      }
-      const queryString = callbackParams.toString();
+      } else {
+        const callbackParams = new URLSearchParams();
+        if (redirectTarget && redirectTarget !== "/app") {
+          callbackParams.set("redirect", redirectTarget);
+        }
+        if (inviteToken) {
+          callbackParams.set("invite_token", inviteToken);
+        }
+        const queryString = callbackParams.toString();
 
-      const { data, error } = await supabase.auth.signUp({
-        email: email.trim(),
-        password,
-        options: {
-          data: {
-            full_name: fullName.trim() || email.split("@")[0],
+        const { data, error } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: {
+            data: {
+              full_name: fullName.trim() || email.split("@")[0],
+            },
+            emailRedirectTo: `${window.location.origin}/auth/callback${
+              redirectTarget && redirectTarget !== "/app"
+                ? `?redirect=${encodeURIComponent(redirectTarget)}${
+                    inviteToken ? `&invite_token=${encodeURIComponent(inviteToken)}` : ""
+                  }`
+                : inviteToken
+                  ? `?invite_token=${encodeURIComponent(inviteToken)}`
+                  : queryString
+                    ? `?${queryString}`
+                    : ""
+            }`,
           },
-          emailRedirectTo: `${window.location.origin}/auth/callback${
-            redirectTarget && redirectTarget !== "/app"
-              ? `?redirect=${encodeURIComponent(redirectTarget)}${
-                  inviteToken ? `&invite_token=${encodeURIComponent(inviteToken)}` : ""
-                }`
-              : inviteToken
-                ? `?invite_token=${encodeURIComponent(inviteToken)}`
-                : queryString
-                  ? `?${queryString}`
-                  : ""
-          }`,
+        });
+
+        if (error) {
+          setAuthError(error.message);
+          setAuthLoading(false);
+        } else if (data.session) {
+          try {
+            await acceptWorkspaceInvitationFn({ data: { inviteToken } });
+          } catch {
+            // Handled safely by workspace resolver
+          }
+          navigate({ to: redirectTarget as any, replace: true });
+        } else {
+          setSuccessMsg("Account created! Please check your email to verify your account.");
+          setAuthLoading(false);
+        }
+      }
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : "Unable to complete authentication request.",
+      );
+      setAuthLoading(false);
+    }
+  };
+
+  const handleOAuth = async (provider: "google" | "github") => {
+    setAuthLoading(true);
+    setOauthProvider(provider);
+    setAuthError(null);
+    setSuccessMsg(null);
+
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const redirectUrl = buildCallbackUrl();
+
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider,
+        options: {
+          redirectTo: redirectUrl,
         },
       });
 
       if (error) {
         setAuthError(error.message);
         setAuthLoading(false);
-      } else if (data.session) {
-        try {
-          await acceptWorkspaceInvitationFn({ data: { inviteToken } });
-        } catch {
-          // Handled safely by workspace resolver
-        }
-        navigate({ to: redirectTarget as any, replace: true });
-      } else {
-        setSuccessMsg("Account created! Please check your email to verify your account.");
-        setAuthLoading(false);
+        setOauthProvider(null);
+        return;
       }
-    }
-  };
 
-  const handleOAuth = async (provider: "google" | "github") => {
-    setAuthLoading(true);
-    setAuthError(null);
-    setSuccessMsg(null);
-
-    const supabase = getSupabaseBrowserClient();
-    const redirectUrl = buildCallbackUrl();
-
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider,
-      options: {
-        redirectTo: redirectUrl,
-      },
-    });
-
-    if (error) {
-      setAuthError(error.message);
+      if (!data?.url) {
+        setAuthError(
+          `Unable to start ${provider === "google" ? "Google" : "GitHub"} sign-in: no redirect URL was returned.`,
+        );
+        setAuthLoading(false);
+        setOauthProvider(null);
+      }
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : `Failed to start ${provider === "google" ? "Google" : "GitHub"} sign-in.`,
+      );
       setAuthLoading(false);
+      setOauthProvider(null);
     }
   };
 
@@ -184,7 +222,12 @@ function Auth() {
                 disabled={authLoading}
                 className="flex items-center justify-center gap-2 rounded-xl border border-border bg-card/60 py-2.5 text-[13px] font-medium hover:border-violet/50 transition disabled:opacity-60"
               >
-                <Chrome className="h-4 w-4" /> Google
+                {oauthProvider === "google" ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Chrome className="h-4 w-4" />
+                )}{" "}
+                Google
               </button>
               <button
                 type="button"
@@ -192,7 +235,12 @@ function Auth() {
                 disabled={authLoading}
                 className="flex items-center justify-center gap-2 rounded-xl border border-border bg-card/60 py-2.5 text-[13px] font-medium hover:border-violet/50 transition disabled:opacity-60"
               >
-                <Github className="h-4 w-4" /> GitHub
+                {oauthProvider === "github" ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Github className="h-4 w-4" />
+                )}{" "}
+                GitHub
               </button>
             </div>
 

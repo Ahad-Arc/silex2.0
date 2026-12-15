@@ -98,8 +98,13 @@ export function initCloudflareWorkersEnv(): Promise<void> {
   if (dynamicCfEnv) {
     return Promise.resolve();
   }
+  const isDev =
+    typeof import.meta !== "undefined" && Boolean((import.meta as any).env?.DEV);
   const isSsrBuild =
     typeof import.meta !== "undefined" && Boolean((import.meta as any).env?.SSR);
+  if (isDev && !isCloudflareWorkerRuntime()) {
+    return Promise.resolve();
+  }
   if (!isSsrBuild && !isCloudflareWorkerRuntime()) {
     return Promise.resolve();
   }
@@ -123,6 +128,7 @@ export function initCloudflareWorkersEnv(): Promise<void> {
 // Kick off non-blocking initialization in SSR / Cloudflare Workers runtime
 if (
   typeof window === "undefined" &&
+  !(typeof import.meta !== "undefined" && Boolean((import.meta as any).env?.DEV)) &&
   ((typeof import.meta !== "undefined" && Boolean((import.meta as any).env?.SSR)) ||
     isCloudflareWorkerRuntime())
 ) {

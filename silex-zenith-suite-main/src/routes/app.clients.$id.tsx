@@ -59,6 +59,7 @@ import {
 import { EditClientModal } from "@/components/crm/edit-client-modal";
 import { ContactModal } from "@/components/crm/contact-modal";
 import { ClientProjectModal } from "@/components/crm/client-project-modal";
+import { ClientProposalModal } from "@/components/crm/client-proposal-modal";
 import { cleanErrorMessage } from "@/lib/error-utils";
 import { normalizeWebsiteUrl } from "@/lib/url-utils";
 import {
@@ -171,6 +172,7 @@ function ClientDetail() {
   // Modals
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
+  const [isProposalModalOpen, setIsProposalModalOpen] = useState(false);
 
   // Delete Client Dialog
   const [isDeleteClientOpen, setIsDeleteClientOpen] = useState(false);
@@ -742,6 +744,13 @@ function ClientDetail() {
                   className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-[13px] font-medium hover:border-violet/50 transition"
                 >
                   <Edit className="h-3.5 w-3.5" /> Edit client
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsProposalModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-violet/40 bg-violet/10 text-violet px-3 py-2 text-[13px] font-medium hover:bg-violet/15 transition"
+                >
+                  <Sparkles className="h-3.5 w-3.5" /> Generate Proposal
                 </button>
                 <Link
                   to="/app/invoices/new"
@@ -1792,6 +1801,15 @@ function ClientDetail() {
             clientId={id}
             clientName={clientName}
             onProjectCreated={loadClientDetail}
+          />
+
+          <ClientProposalModal
+            open={isProposalModalOpen}
+            onOpenChange={setIsProposalModalOpen}
+            clientId={id}
+            clientName={clientName}
+            defaultCurrency={currency}
+            onSavedToDocuments={loadClientDetail}
           />
 
           <AlertDialog open={isDeleteClientOpen} onOpenChange={setIsDeleteClientOpen}>

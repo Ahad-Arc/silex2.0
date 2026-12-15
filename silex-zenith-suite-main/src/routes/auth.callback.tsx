@@ -5,6 +5,15 @@ import { acceptWorkspaceInvitationFn } from "@/lib/server-functions/workspaces";
 import { Loader2 } from "lucide-react";
 
 export const Route = createFileRoute("/auth/callback")({
+  server: {
+    handlers: {
+      GET: async ({ request, next }) => {
+        const { handleAuthCallbackGet } = await import("@/lib/supabase/auth-callback-handler");
+        const response = await handleAuthCallbackGet(request);
+        return response ?? next();
+      },
+    },
+  },
   component: AuthCallback,
 });
 
@@ -22,6 +31,28 @@ function AuthCallback() {
           : window.location.hash;
         const hashParams = new URLSearchParams(hash);
 
+        const rawRedirect = urlParams.get("redirect") || hashParams.get("redirect");
+        const nextRedirect = sanitizeRedirectPath(rawRedirect, "/app");
+        const inviteToken =
+          urlParams.get("invite_token") ||
+          urlParams.get("invitation") ||
+          hashParams.get("invite_token") ||
+          hashParams.get("invitation") ||
+          undefined;
+
+        const redirectToAuthWithError = (errCode: string, message: string) => {
+          navigate({
+            to: "/auth",
+            search: {
+              error: errCode,
+              error_description: message,
+              ...(nextRedirect !== "/app" ? { redirect: nextRedirect } : {}),
+              ...(inviteToken ? { invite_token: inviteToken } : {}),
+            } as any,
+            replace: true,
+          });
+        };
+
         // Check for error parameters in query or hash (e.g. user cancelled OAuth consent)
         const callbackError =
           urlParams.get("error_description") ||
@@ -32,25 +63,25 @@ function AuthCallback() {
         if (callbackError) {
           console.error("[SILEX Auth Callback Error]", callbackError);
           setErrorMsg(callbackError);
+          redirectToAuthWithError(
+            urlParams.get("error") || hashParams.get("error") || "oauth_error",
+            callbackError,
+          );
           return;
         }
 
         const code = urlParams.get("code");
-        const rawRedirect = urlParams.get("redirect") || hashParams.get("redirect");
-        const nextRedirect = sanitizeRedirectPath(rawRedirect, "/app");
-        const inviteToken =
-          urlParams.get("invite_token") ||
-          urlParams.get("invitation") ||
-          hashParams.get("invite_token") ||
-          hashParams.get("invitation") ||
-          undefined;
 
         if (code) {
-          const { error } = await supabase.auth.exchangeCodeForSession(code);
-          if (error) {
-            console.error("[SILEX Auth Callback Error]", error);
-            setErrorMsg(error.message);
-            return;
+          const { data: existingSession } = await supabase.auth.getSession();
+          if (!existingSession.session) {
+            const { error } = await supabase.auth.exchangeCodeForSession(code);
+            if (error) {
+              console.error("[SILEX Auth Callback Error]", error);
+              setErrorMsg(error.message);
+              redirectToAuthWithError(error.code || "exchange_failed", error.message);
+              return;
+            }
           }
         } else {
           // Handle hash-based token callbacks (implicit grant / email confirmation links)
@@ -64,6 +95,7 @@ function AuthCallback() {
             if (error) {
               console.error("[SILEX Auth Callback Set Session Error]", error);
               setErrorMsg(error.message);
+              redirectToAuthWithError(error.code || "session_error", error.message);
               return;
             }
           }

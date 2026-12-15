@@ -26,7 +26,8 @@ export function getSupabaseBrowserClient(): SupabaseClient {
       auth: {
         persistSession: true,
         autoRefreshToken: true,
-        detectSessionInUrl: true,
+        // Handled explicitly on `/auth/callback` to prevent double PKCE code_verifier races
+        detectSessionInUrl: false,
       },
     });
   }

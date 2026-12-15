@@ -58,7 +58,7 @@ export interface InvoicePdfInput {
   }>;
 }
 
-const COLORS = {
+export const COLORS = {
   ink: rgb(15 / 255, 23 / 255, 42 / 255),
   muted: rgb(100 / 255, 116 / 255, 139 / 255),
   lightMuted: rgb(148 / 255, 163 / 255, 184 / 255),
@@ -76,7 +76,7 @@ const COLORS = {
   draftText: rgb(71 / 255, 85 / 255, 105 / 255),
 };
 
-function sanitizeForPdfFont(text: string, font: PDFFont): string {
+export function sanitizeForPdfFont(text: string, font: PDFFont): string {
   const normalized = text
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
@@ -116,7 +116,7 @@ export function formatPdfCurrency(cents: number, currency: string = "USD"): stri
   }
 }
 
-function formatPdfDate(isoOrDate: string): string {
+export function formatPdfDate(isoOrDate: string): string {
   if (!isoOrDate) return "-";
   const d = new Date(isoOrDate);
   if (Number.isNaN(d.getTime())) return isoOrDate;
@@ -128,7 +128,7 @@ function formatPdfDate(isoOrDate: string): string {
   });
 }
 
-function wrapLines(
+export function wrapLines(
   text: string,
   font: PDFFont,
   fontSize: number,
@@ -212,7 +212,7 @@ function resolveDisplayStatus(invoice: InvoicePdfInput["invoice"]): {
   return { label: raw.toUpperCase() || "DRAFT", bg: COLORS.draftBg, text: COLORS.draftText };
 }
 
-function drawRightAlignedText(
+export function drawRightAlignedText(
   page: PDFPage,
   text: string,
   rightX: number,
