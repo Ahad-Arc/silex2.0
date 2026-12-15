@@ -9,7 +9,7 @@ import {
   generateClientProposalCore,
   saveProposalToDocumentsCore,
   convertProposalToDraftInvoiceCore,
-} from "../src/lib/server-functions/proposal-generator";
+} from "../src/lib/server-functions/proposal-generator.server";
 import { SILEX_STORAGE_BUCKETS } from "../src/lib/storage";
 import { clients } from "../src/db/schema";
 

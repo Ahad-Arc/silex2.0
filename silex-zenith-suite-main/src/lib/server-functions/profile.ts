@@ -133,7 +133,7 @@ export interface UserProfileResponse {
 // Internal Helper: Fetch user profile with safe projections & auto-provisioning
 // ============================================================================
 
-export async function getUserProfileInternal(
+async function getUserProfileInternal(
   userId: string,
   workspaceId?: string,
   authUser?: User,

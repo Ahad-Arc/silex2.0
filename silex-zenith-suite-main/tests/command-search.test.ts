@@ -13,7 +13,7 @@ import {
   escapeIlikePattern,
   normalizeSearchQuery,
   searchWorkspaceEntitiesCore,
-} from "../src/lib/server-functions/command-search";
+} from "../src/lib/server-functions/command-search.server";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -475,8 +475,20 @@ test("3. SANITIZATION & ARCHITECTURAL INVARIANTS — Normalizes queries, enforce
   assert.equal(escapeIlikePattern("100%_test\\x"), "100\\%\\_test\\\\x");
   assert.equal(COMMAND_SEARCH_CATEGORY_LIMIT, 5);
 
-  const serverFnSrc = fs.readFileSync(
+  const serverFnStubSrc = fs.readFileSync(
     path.join(srcDir, "lib/server-functions/command-search.ts"),
+    "utf-8",
+  );
+  assert.equal(
+    /@tanstack\/react-start\/server|@\/lib\/supabase\/server|@\/db|drizzle-orm/.test(
+      serverFnStubSrc,
+    ),
+    false,
+    "command-search.ts client stub must have zero top-level server-only imports",
+  );
+
+  const serverFnSrc = fs.readFileSync(
+    path.join(srcDir, "lib/server-functions/command-search.server.ts"),
     "utf-8",
   );
   assert.ok(serverFnSrc.includes("getServerAuthContext()"));
@@ -486,7 +498,7 @@ test("3. SANITIZATION & ARCHITECTURAL INVARIANTS — Normalizes queries, enforce
   assert.equal(
     /node:fs|from\s+["']fs["']/.test(serverFnSrc),
     false,
-    "command-search.ts must never import fs or node:fs",
+    "command-search.server.ts must never import fs or node:fs",
   );
 
   const appRouteSrc = fs.readFileSync(path.join(srcDir, "routes/app.tsx"), "utf-8");

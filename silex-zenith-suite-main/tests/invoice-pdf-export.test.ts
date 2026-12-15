@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { PDFDocument } from "pdf-lib";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { buildInvoicePdfBytes, formatPdfCurrency } from "../src/lib/pdf/invoice-pdf";
-import { exportInvoicePdfCore } from "../src/lib/server-functions/invoice-export";
+import { exportInvoicePdfCore } from "../src/lib/server-functions/invoice-export.server";
 import {
   SILEX_STORAGE_BUCKETS,
   verifyStoragePathTenantOwnership,

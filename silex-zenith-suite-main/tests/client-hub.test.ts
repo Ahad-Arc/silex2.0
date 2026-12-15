@@ -5,7 +5,7 @@ import {
   fetchClientHubDataCore,
   generateClientAiBriefCore,
   parseClientAiBriefResponse,
-} from "../src/lib/server-functions/client-hub";
+} from "../src/lib/server-functions/client-hub.server";
 import { clients } from "../src/db/schema";
 import { PgDialect } from "drizzle-orm/pg-core";
 

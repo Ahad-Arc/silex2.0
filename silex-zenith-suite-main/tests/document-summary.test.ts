@@ -7,7 +7,7 @@ import {
   parseDocumentSummaryResponse,
   summarizeDocumentCore,
   truncateSummaryText,
-} from "../src/lib/server-functions/document-summary";
+} from "../src/lib/server-functions/document-summary.server";
 import { SILEX_STORAGE_BUCKETS } from "../src/lib/storage";
 import { documents } from "../src/db/schema";
 

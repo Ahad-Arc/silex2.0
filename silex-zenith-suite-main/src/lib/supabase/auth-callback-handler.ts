@@ -1,7 +1,7 @@
 import type { CookieOptions } from "@supabase/ssr";
 import { getDb } from "@/db";
 import { initCloudflareWorkersEnv } from "@/lib/server-env";
-import { acceptPendingInvitationsCore } from "@/lib/server-functions/workspaces";
+import { acceptPendingInvitationsCore } from "@/lib/server-functions/workspaces-invitations.server";
 import { sanitizeRedirectPath } from "./protected-route";
 import { createSupabaseServerClient, type CookieAdapter } from "./server";
 import { ensureAppUserFromAuth } from "./server-context";

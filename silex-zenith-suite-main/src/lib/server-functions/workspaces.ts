@@ -21,8 +21,7 @@ import { getServerAuthContext } from "@/lib/supabase/server-context";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { getServerSecret } from "@/lib/server-env";
 import { DEFAULT_APP_ORIGIN, getRequestOriginSafe, parseUrlSafe } from "@/lib/url-utils";
-import { getDb, type schema } from "@/db";
-import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { getDb } from "@/db";
 import {
   workspaces,
   workspaceMembers,
@@ -930,113 +929,6 @@ export const resendWorkspaceInvitationFn = createServerFn({ method: "POST" })
     };
   });
 
-export async function acceptPendingInvitationsCore(params: {
-  database: PostgresJsDatabase<typeof schema>;
-  userId: string;
-  email: string;
-  inviteToken?: string;
-}) {
-  const normalizedEmail = params.email.trim().toLowerCase();
-  const now = new Date();
-  const acceptedWorkspaces: Array<{ workspaceId: string; role: string }> = [];
-
-  await params.database.transaction(async (tx) => {
-    // 1. Check explicit invite token if supplied
-    if (params.inviteToken && params.inviteToken.trim().length > 0) {
-      const tokenHash = hashInvitationToken(params.inviteToken.trim());
-      const tokenMatches = await tx
-        .select()
-        .from(workspaceInvitations)
-        .where(
-          and(
-            eq(workspaceInvitations.tokenHash, tokenHash),
-            eq(workspaceInvitations.status, "pending"),
-            gt(workspaceInvitations.expiresAt, now),
-          ),
-        )
-        .limit(1);
-
-      if (tokenMatches.length > 0) {
-        const invite = tokenMatches[0];
-        if (!normalizedEmail || invite.email.toLowerCase() === normalizedEmail) {
-          await tx
-            .insert(workspaceMembers)
-            .values({
-              workspaceId: invite.workspaceId,
-              userId: params.userId,
-              role: invite.role,
-              status: "active",
-              joinedAt: now,
-            })
-            .onConflictDoUpdate({
-              target: [workspaceMembers.workspaceId, workspaceMembers.userId],
-              set: {
-                role: invite.role,
-                status: "active",
-                updatedAt: now,
-              },
-            });
-
-          await tx
-            .update(workspaceInvitations)
-            .set({ status: "accepted" })
-            .where(eq(workspaceInvitations.id, invite.id));
-
-          acceptedWorkspaces.push({ workspaceId: invite.workspaceId, role: invite.role });
-        }
-      }
-    }
-
-    // 2. Also auto-accept any pending invitations matching user's email
-    if (normalizedEmail) {
-      const emailMatches = await tx
-        .select()
-        .from(workspaceInvitations)
-        .where(
-          and(
-            sql`lower(${workspaceInvitations.email}) = ${normalizedEmail}`,
-            eq(workspaceInvitations.status, "pending"),
-            gt(workspaceInvitations.expiresAt, now),
-          ),
-        );
-
-      for (const invite of emailMatches) {
-        await tx
-          .insert(workspaceMembers)
-          .values({
-            workspaceId: invite.workspaceId,
-            userId: params.userId,
-            role: invite.role,
-            status: "active",
-            joinedAt: now,
-          })
-          .onConflictDoUpdate({
-            target: [workspaceMembers.workspaceId, workspaceMembers.userId],
-            set: {
-              role: invite.role,
-              status: "active",
-              updatedAt: now,
-            },
-          });
-
-        await tx
-          .update(workspaceInvitations)
-          .set({ status: "accepted" })
-          .where(eq(workspaceInvitations.id, invite.id));
-
-        if (!acceptedWorkspaces.some((w) => w.workspaceId === invite.workspaceId)) {
-          acceptedWorkspaces.push({ workspaceId: invite.workspaceId, role: invite.role });
-        }
-      }
-    }
-  });
-
-  return {
-    acceptedCount: acceptedWorkspaces.length,
-    acceptedWorkspaces,
-  };
-}
-
 /**
  * Server Function: acceptWorkspaceInvitationFn
  * Accepts a pending invitation by token (if supplied) and/or matching authenticated user email.
@@ -1055,6 +947,9 @@ export const acceptWorkspaceInvitationFn = createServerFn({ method: "POST" })
       throw new Error("DATABASE_ERROR: Database client is unconfigured or uninitialized on the server.");
     }
 
+    const { acceptPendingInvitationsCore } = await import(
+      "./workspaces-invitations.server"
+    );
     return acceptPendingInvitationsCore({
       database,
       userId: auth.userId,
