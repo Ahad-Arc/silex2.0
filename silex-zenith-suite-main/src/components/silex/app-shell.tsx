@@ -14,13 +14,11 @@ import {
   Search,
   Plus,
   ChevronsUpDown,
-  Command as CommandIcon,
   LogOut,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { SilexLogo } from "./logo";
 import { AiDock } from "./ai-dock";
-import { CommandMenu } from "./command-menu";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/supabase";
 import { getNotificationsFn } from "@/lib/server-functions/notifications";
@@ -44,10 +42,20 @@ const SECONDARY = [
   { to: "/app/profile", label: "Profile", icon: User },
 ];
 
-export function AppShell() {
+export function AppShell({
+  onOpenCommandPalette,
+}: {
+  onOpenCommandPalette?: () => void;
+} = {}) {
   const navigate = useNavigate();
   const { user, signOut } = useAuth();
-  const [cmdOpen, setCmdOpen] = useState(false);
+  const openCommandPalette = () => {
+    if (onOpenCommandPalette) {
+      onOpenCommandPalette();
+    } else if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("silex_open_command_palette"));
+    }
+  };
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [workspaceData, setWorkspaceData] = useState<{
     name: string;
@@ -191,13 +199,14 @@ export function AppShell() {
           {/* Search / command */}
           <div className="px-3 pt-3">
             <button
-              onClick={() => setCmdOpen(true)}
+              type="button"
+              onClick={openCommandPalette}
               className="flex w-full items-center gap-2 rounded-xl border border-border/70 bg-card/60 px-2.5 py-2 text-left text-[13px] text-muted-foreground hover:border-violet/50 transition"
             >
               <Search className="h-3.5 w-3.5" />
-              <span className="flex-1 truncate">Search or command…</span>
+              <span className="flex-1 truncate">Search or jump…</span>
               <kbd className="hidden sm:inline-flex items-center gap-0.5 rounded-md border border-border/70 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                <CommandIcon className="h-2.5 w-2.5" />K
+                Ctrl+K
               </kbd>
             </button>
           </div>
@@ -310,17 +319,36 @@ export function AppShell() {
           <header className="sticky top-0 z-30 border-b border-border/60 bg-background/70 backdrop-blur-xl">
             <div className="flex h-14 items-center gap-3 px-5">
               <button
-                onClick={() => setCmdOpen(true)}
-                className="lg:hidden grid h-9 w-9 place-items-center rounded-lg border border-border bg-card/60"
+                type="button"
+                onClick={openCommandPalette}
+                className="lg:hidden inline-flex items-center gap-2 rounded-lg border border-border bg-card/60 px-2.5 py-1.5 text-[12px] text-muted-foreground hover:border-violet/50 hover:text-foreground transition"
+                aria-label="Search or jump"
               >
-                <Search className="h-4 w-4" />
+                <Search className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Search or jump…</span>
+                <kbd className="rounded border border-border/70 bg-background/80 px-1 py-0.5 font-mono text-[10px]">
+                  Ctrl+K
+                </kbd>
               </button>
-              <div className="hidden lg:flex flex-1 items-center gap-2 text-[13px] text-muted-foreground">
-                <Link to="/app" className="hover:text-foreground transition">
-                  Workspace
-                </Link>
-                <span className="opacity-40">/</span>
-                <span className="text-foreground font-medium">Overview</span>
+              <div className="hidden lg:flex flex-1 items-center gap-3 text-[13px] text-muted-foreground">
+                <div className="flex items-center gap-2">
+                  <Link to="/app" className="hover:text-foreground transition">
+                    Workspace
+                  </Link>
+                  <span className="opacity-40">/</span>
+                  <span className="text-foreground font-medium">Overview</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={openCommandPalette}
+                  className="ml-2 inline-flex items-center gap-2 rounded-xl border border-border/70 bg-card/60 px-3 py-1.5 text-[12px] text-muted-foreground hover:border-violet/50 hover:text-foreground transition"
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  <span>Search or jump…</span>
+                  <kbd className="rounded border border-border/70 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                    Ctrl+K
+                  </kbd>
+                </button>
               </div>
               <div className="flex-1 lg:hidden" />
 
@@ -364,7 +392,6 @@ export function AppShell() {
       </div>
 
       <AiDock />
-      <CommandMenu open={cmdOpen} onOpenChange={setCmdOpen} />
     </div>
   );
 }
