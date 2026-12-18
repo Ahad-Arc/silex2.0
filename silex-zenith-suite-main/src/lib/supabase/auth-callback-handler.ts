@@ -1,4 +1,8 @@
-import type { CookieOptions } from "@supabase/ssr";
+import {
+  parseCookieHeader,
+  serializeCookieHeader,
+  type CookieOptions,
+} from "@supabase/ssr";
 import { getDb } from "@/db";
 import { initCloudflareWorkersEnv } from "@/lib/server-env";
 import { acceptPendingInvitationsCore } from "@/lib/server-functions/workspaces-invitations.server";
@@ -16,23 +20,10 @@ export function parseRequestCookies(
   cookieHeader: string | null,
 ): Array<{ name: string; value: string }> {
   if (!cookieHeader) return [];
-  const result: Array<{ name: string; value: string }> = [];
-  for (const part of cookieHeader.split(";")) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const eqIndex = trimmed.indexOf("=");
-    if (eqIndex <= 0) continue;
-    const name = trimmed.slice(0, eqIndex).trim();
-    const rawValue = trimmed.slice(eqIndex + 1).trim();
-    let value = rawValue;
-    try {
-      value = decodeURIComponent(rawValue);
-    } catch {
-      // Keep raw value if not valid percent-encoding
-    }
-    result.push({ name, value });
-  }
-  return result;
+  return parseCookieHeader(cookieHeader).map((c) => ({
+    name: c.name,
+    value: c.value ?? "",
+  }));
 }
 
 export function serializeSetCookieHeader(
@@ -40,34 +31,10 @@ export function serializeSetCookieHeader(
   value: string,
   options: CookieOptions = {},
 ): string {
-  const segments = [`${name}=${encodeURIComponent(value)}`];
-  segments.push(`Path=${options.path || "/"}`);
-
-  if (typeof options.maxAge === "number") {
-    segments.push(`Max-Age=${Math.floor(options.maxAge)}`);
-  }
-  if (options.expires instanceof Date && !Number.isNaN(options.expires.getTime())) {
-    segments.push(`Expires=${options.expires.toUTCString()}`);
-  }
-  if (options.domain) {
-    segments.push(`Domain=${options.domain}`);
-  }
-  if (options.sameSite) {
-    const s =
-      options.sameSite === true
-        ? "Strict"
-        : typeof options.sameSite === "string"
-          ? options.sameSite.charAt(0).toUpperCase() + options.sameSite.slice(1).toLowerCase()
-          : "";
-    if (s) segments.push(`SameSite=${s}`);
-  }
-  if (options.secure) {
-    segments.push("Secure");
-  }
-  if (options.httpOnly) {
-    segments.push("HttpOnly");
-  }
-  return segments.join("; ");
+  return serializeCookieHeader(name, value, {
+    path: "/",
+    ...options,
+  });
 }
 
 function buildLoginErrorRedirectUrl(
@@ -88,13 +55,24 @@ function buildLoginErrorRedirectUrl(
   return target.toString();
 }
 
-function createRedirectWithCookies(location: string, cookies: PendingCookie[]): Response {
+function createRedirectWithCookies(
+  location: string,
+  cookies: Iterable<PendingCookie>,
+  isHttps: boolean,
+): Response {
   const headers = new Headers({
     Location: location,
     "Cache-Control": "private, no-cache, no-store, must-revalidate, max-age=0",
   });
   for (const c of cookies) {
-    headers.append("Set-Cookie", serializeSetCookieHeader(c.name, c.value, c.options));
+    const safeOptions: CookieOptions = {
+      path: "/",
+      sameSite: "lax",
+      httpOnly: false,
+      ...c.options,
+      ...(c.options?.secure && !isHttps ? { secure: false } : {}),
+    };
+    headers.append("Set-Cookie", serializeSetCookieHeader(c.name, c.value, safeOptions));
   }
   return new Response(null, { status: 302, headers });
 }
@@ -127,6 +105,7 @@ async function autoAcceptPendingInvitesBestEffort(
  */
 export async function handleAuthCallbackGet(request: Request): Promise<Response | null> {
   const url = new URL(request.url);
+  const isHttps = url.protocol === "https:";
   const rawRedirect = url.searchParams.get("redirect") || url.searchParams.get("redirectTo");
   const nextRedirect = sanitizeRedirectPath(rawRedirect, "/app");
   const inviteToken =
@@ -142,6 +121,7 @@ export async function handleAuthCallbackGet(request: Request): Promise<Response 
         inviteToken,
       }),
       [],
+      isHttps,
     );
   }
 
@@ -152,13 +132,24 @@ export async function handleAuthCallbackGet(request: Request): Promise<Response 
 
   await initCloudflareWorkersEnv();
 
-  const requestCookies = parseRequestCookies(request.headers.get("cookie"));
-  const pendingCookies: PendingCookie[] = [];
+  // Maintain a mutable cookie jar so intermediate PKCE cleanup + session writes stay consistent
+  const cookieJar = new Map<string, string>();
+  for (const c of parseRequestCookies(request.headers.get("cookie"))) {
+    cookieJar.set(c.name, c.value);
+  }
+  const pendingCookies = new Map<string, PendingCookie>();
 
   const cookieAdapter: CookieAdapter = {
-    getAll: () => requestCookies,
+    getAll: () => Array.from(cookieJar.entries(), ([name, value]) => ({ name, value })),
     setAll: (cookiesToSet) => {
-      pendingCookies.push(...cookiesToSet);
+      for (const item of cookiesToSet) {
+        if (item.options?.maxAge === 0 || item.value === "") {
+          cookieJar.delete(item.name);
+        } else {
+          cookieJar.set(item.name, item.value);
+        }
+        pendingCookies.set(`${item.name}:${item.options?.domain ?? ""}`, item);
+      }
     },
   };
 
@@ -173,7 +164,8 @@ export async function handleAuthCallbackGet(request: Request): Promise<Response 
           redirect: nextRedirect,
           inviteToken,
         }),
-        pendingCookies,
+        pendingCookies.values(),
+        isHttps,
       );
     }
 
@@ -182,7 +174,7 @@ export async function handleAuthCallbackGet(request: Request): Promise<Response 
     }
 
     const destination = new URL(nextRedirect, url.origin).toString();
-    return createRedirectWithCookies(destination, pendingCookies);
+    return createRedirectWithCookies(destination, pendingCookies.values(), isHttps);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : "Authentication failed";
     return createRedirectWithCookies(
@@ -190,7 +182,8 @@ export async function handleAuthCallbackGet(request: Request): Promise<Response 
         redirect: nextRedirect,
         inviteToken,
       }),
-      pendingCookies,
+      pendingCookies.values(),
+      isHttps,
     );
   }
 }

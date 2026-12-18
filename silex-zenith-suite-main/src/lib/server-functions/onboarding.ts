@@ -17,7 +17,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { eq, and, isNull, ne } from "drizzle-orm";
-import { randomBytes } from "node:crypto";
+import * as nodeCrypto from "node:crypto";
 import { getServerAuthContext, AuthContextError } from "@/lib/supabase/server-context";
 import { db, getDb } from "@/db";
 import {
@@ -133,7 +133,15 @@ export function sanitizeWorkspaceSlug(raw: string): string {
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "");
 
-  return normalized.length >= 2 ? normalized.slice(0, 100) : `ws-${randomBytes(3).toString("hex")}`;
+  if (normalized.length >= 2) {
+    return normalized.slice(0, 100);
+  }
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(3);
+    globalThis.crypto.getRandomValues(bytes);
+    return `ws-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  }
+  return `ws-${nodeCrypto.randomBytes(3).toString("hex")}`;
 }
 
 // ============================================================================
@@ -341,7 +349,7 @@ export const completeOnboardingFn = createServerFn({ method: "POST" })
 
       let finalSlug = desiredSlug;
       if (conflictingSlugRows.length > 0) {
-        finalSlug = `${desiredSlug}-${randomBytes(2).toString("hex")}`;
+        finalSlug = `${desiredSlug}-${nodeCrypto.randomBytes(2).toString("hex")}`;
       }
 
       let activeWorkspaceId: string;

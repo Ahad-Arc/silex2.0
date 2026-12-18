@@ -15,7 +15,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { eq, and, isNull, desc, count, ne, gt, sql } from "drizzle-orm";
-import { randomBytes, createHash } from "node:crypto";
+import * as nodeCrypto from "node:crypto";
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
 import { getServerAuthContext } from "@/lib/supabase/server-context";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
@@ -130,11 +130,18 @@ export const removeWorkspaceMemberInputSchema = z.object({
 // ============================================================================
 
 export function hashInvitationToken(rawToken: string): string {
-  return createHash("sha256").update(rawToken).digest("hex");
+  return nodeCrypto.createHash("sha256").update(rawToken).digest("hex");
 }
 
 export function generateInvitationToken(): { rawToken: string; tokenHash: string } {
-  const rawToken = randomBytes(32).toString("hex");
+  let rawToken: string;
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(32);
+    globalThis.crypto.getRandomValues(bytes);
+    rawToken = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  } else {
+    rawToken = nodeCrypto.randomBytes(32).toString("hex");
+  }
   const tokenHash = hashInvitationToken(rawToken);
   return { rawToken, tokenHash };
 }

@@ -30,7 +30,20 @@ function Auth() {
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const queryError = search.error_description || search.error;
+    let queryError = search.error_description || search.error;
+    if (!queryError && typeof window !== "undefined") {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashStr = window.location.hash.startsWith("#")
+        ? window.location.hash.slice(1)
+        : window.location.hash;
+      const hashParams = new URLSearchParams(hashStr);
+      queryError =
+        searchParams.get("error_description") ||
+        searchParams.get("error") ||
+        hashParams.get("error_description") ||
+        hashParams.get("error") ||
+        "";
+    }
     if (queryError) {
       setAuthError(queryError);
     }

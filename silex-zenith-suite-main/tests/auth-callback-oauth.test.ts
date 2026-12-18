@@ -93,13 +93,27 @@ test("5. OAUTH & DEV STUB INVARIANTS — PKCE race guard, /auth error UI, and vi
 
   const authSrc = fs.readFileSync(path.join(srcDir, "routes/auth.tsx"), "utf-8");
   assert.ok(
-    authSrc.includes("search.error_description || search.error"),
-    "auth.tsx must surface OAuth error query params",
+    authSrc.includes("search.error_description || search.error") &&
+      authSrc.includes("hashParams.get(\"error_description\")"),
+    "auth.tsx must surface OAuth error params from both query and hash",
   );
   assert.ok(
     authSrc.includes("oauthProvider") && authSrc.includes("if (!data?.url)"),
     "auth.tsx must track OAuth loading state and guard against missing redirect URLs",
   );
+
+  for (const rel of [
+    "lib/server-functions/workspaces.ts",
+    "lib/server-functions/onboarding.ts",
+    "lib/server-functions/billing.ts",
+  ]) {
+    const src = fs.readFileSync(path.join(srcDir, rel), "utf-8");
+    assert.equal(
+      /import\s+\{[^}]+\}\s+from\s+["']node:crypto["']/.test(src),
+      false,
+      `${rel} must not use top-level named imports from node:crypto (prevents Vite dev browser-external crash)`,
+    );
+  }
 
   const loginSrc = fs.readFileSync(path.join(srcDir, "routes/login.tsx"), "utf-8");
   assert.ok(

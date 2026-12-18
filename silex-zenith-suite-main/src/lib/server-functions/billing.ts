@@ -12,7 +12,7 @@ import {
 import { requireWorkspaceAccess } from "@/lib/auth/workspace";
 import { getServerSecret } from "@/lib/server-env";
 import { eq, and, isNull, sql, count } from "drizzle-orm";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import * as nodeCrypto from "node:crypto";
 
 /**
  * Plan Tier Definitions & Resource Limits
@@ -161,7 +161,8 @@ export function verifyStripeSignature(
 
     // Compute expected signature: HMAC-SHA256(secret, `${timestamp}.${rawPayload}`)
     const payloadToSign = `${timestamp}.${rawPayload}`;
-    const expectedSignature = createHmac("sha256", secret)
+    const expectedSignature = nodeCrypto
+      .createHmac("sha256", secret)
       .update(payloadToSign)
       .digest("hex");
 
@@ -169,7 +170,7 @@ export function verifyStripeSignature(
     const expBuf = Buffer.from(expectedSignature, "hex");
 
     if (sigBuf.length !== expBuf.length) return false;
-    return timingSafeEqual(sigBuf, expBuf);
+    return nodeCrypto.timingSafeEqual(sigBuf, expBuf);
   } catch {
     return false;
   }
