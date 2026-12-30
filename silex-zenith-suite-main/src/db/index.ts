@@ -68,7 +68,10 @@ export function getDatabaseUrl(): string {
     }
   }
 
-  const connectionString = getServerSecret("DATABASE_URL");
+  const connectionString =
+    getServerSecret("DATABASE_URL") ||
+    getServerSecret("POSTGRES_URL") ||
+    getServerSecret("POSTGRES_PRISMA_URL");
   if (!connectionString) {
     if (typeof process !== "undefined" && process.env?.NODE_ENV === "development") {
       console.warn(

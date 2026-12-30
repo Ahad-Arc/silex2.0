@@ -12,7 +12,7 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
-import { AuthProvider } from "../lib/supabase";
+import { AuthProvider, getSupabaseEnv } from "../lib/supabase";
 
 function NotFoundComponent() {
   return (
@@ -111,10 +111,26 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 });
 
 function RootShell({ children }: { children: ReactNode }) {
+  const publicEnvScript =
+    typeof window === "undefined"
+      ? (() => {
+          const { supabaseUrl, supabaseAnonKey } = getSupabaseEnv();
+          if (!supabaseUrl || !supabaseAnonKey) return null;
+          const payload = JSON.stringify({ supabaseUrl, supabaseAnonKey }).replace(
+            /</g,
+            "\\u003c",
+          );
+          return `window.__SILEX_PUBLIC_ENV__=${payload};`;
+        })()
+      : null;
+
   return (
     <html lang="en">
       <head>
         <HeadContent />
+        {publicEnvScript ? (
+          <script dangerouslySetInnerHTML={{ __html: publicEnvScript }} />
+        ) : null}
       </head>
       <body>
         {children}

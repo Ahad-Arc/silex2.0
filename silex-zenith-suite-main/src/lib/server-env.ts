@@ -80,6 +80,9 @@ export function isCloudflareWorkerRuntime(): boolean {
   } catch {
     // Ignore AsyncLocalStorage probe errors
   }
+  if (typeof process !== "undefined" && Boolean(process.env?.VERCEL)) {
+    return false;
+  }
   if (typeof process === "undefined") {
     return true;
   }
@@ -96,6 +99,9 @@ export function initCloudflareWorkersEnv(): Promise<void> {
     return Promise.resolve();
   }
   if (dynamicCfEnv) {
+    return Promise.resolve();
+  }
+  if (typeof process !== "undefined" && Boolean(process.env?.VERCEL) && !isCloudflareWorkerRuntime()) {
     return Promise.resolve();
   }
   const isDev =
@@ -128,6 +134,7 @@ export function initCloudflareWorkersEnv(): Promise<void> {
 // Kick off non-blocking initialization in SSR / Cloudflare Workers runtime
 if (
   typeof window === "undefined" &&
+  !(typeof process !== "undefined" && Boolean(process.env?.VERCEL)) &&
   !(typeof import.meta !== "undefined" && Boolean((import.meta as any).env?.DEV)) &&
   ((typeof import.meta !== "undefined" && Boolean((import.meta as any).env?.SSR)) ||
     isCloudflareWorkerRuntime())

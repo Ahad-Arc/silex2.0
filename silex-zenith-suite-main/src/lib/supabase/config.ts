@@ -8,15 +8,24 @@ import { getServerSecret } from "@/lib/server-env";
 import { stripWrappingQuotes } from "@/lib/url-utils";
 
 export function getSupabaseEnv() {
-  // Check Vite / import.meta.env
+  const runtimePublicEnv =
+    typeof globalThis !== "undefined"
+      ? (
+          globalThis as {
+            __SILEX_PUBLIC_ENV__?: { supabaseUrl?: string; supabaseAnonKey?: string };
+          }
+        ).__SILEX_PUBLIC_ENV__
+      : undefined;
+
+  // Check Vite / import.meta.env, then SSR-injected runtime public config
   let url =
-    typeof import.meta !== "undefined" && import.meta.env
+    (typeof import.meta !== "undefined" && import.meta.env
       ? import.meta.env.VITE_SUPABASE_URL
-      : undefined;
+      : undefined) || runtimePublicEnv?.supabaseUrl;
   let anonKey =
-    typeof import.meta !== "undefined" && import.meta.env
+    (typeof import.meta !== "undefined" && import.meta.env
       ? import.meta.env.VITE_SUPABASE_ANON_KEY
-      : undefined;
+      : undefined) || runtimePublicEnv?.supabaseAnonKey;
 
   // Fallback to Cloudflare Worker secrets or process.env
   if (!url) {
@@ -29,7 +38,9 @@ export function getSupabaseEnv() {
     anonKey =
       getServerSecret("VITE_SUPABASE_ANON_KEY") ||
       getServerSecret("NEXT_PUBLIC_SUPABASE_ANON_KEY") ||
-      getServerSecret("SUPABASE_ANON_KEY");
+      getServerSecret("SUPABASE_ANON_KEY") ||
+      getServerSecret("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY") ||
+      getServerSecret("SUPABASE_PUBLISHABLE_KEY");
   }
 
   const cleanedUrl = typeof url === "string" ? stripWrappingQuotes(url) : "";

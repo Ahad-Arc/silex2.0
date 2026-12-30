@@ -26,12 +26,31 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [error, setError] = useState<Error | null>(null);
 
   useEffect(() => {
-    const supabase = getSupabaseBrowserClient();
     let isMounted = true;
+    let subscription: { unsubscribe: () => void } | undefined;
 
-    // Initial session check
     async function initSession() {
       try {
+        const supabase = getSupabaseBrowserClient();
+
+        // Auth state listener setup
+        const listener = supabase.auth.onAuthStateChange(
+          (event: AuthChangeEvent, currentSession: Session | null) => {
+            if (!isMounted) return;
+
+            console.log(`[SILEX Auth Event] ${event}`);
+            setSession(currentSession);
+            setUser(currentSession?.user ?? null);
+            setIsLoading(false);
+
+            if (event === "SIGNED_OUT") {
+              setUser(null);
+              setSession(null);
+            }
+          },
+        );
+        subscription = listener.data.subscription;
+
         const { data, error: sessionError } = await supabase.auth.getSession();
         if (sessionError) {
           throw sessionError;
@@ -52,29 +71,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
     initSession();
 
-    // Auth state listener setup
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(
-      (event: AuthChangeEvent, currentSession: Session | null) => {
-        if (!isMounted) return;
-
-        console.log(`[SILEX Auth Event] ${event}`);
-        setSession(currentSession);
-        setUser(currentSession?.user ?? null);
-        setIsLoading(false);
-
-        if (event === "SIGNED_OUT") {
-          setUser(null);
-          setSession(null);
-        }
-      },
-    );
-
     // Clean up subscription on unmount to prevent memory leaks
     return () => {
       isMounted = false;
-      subscription.unsubscribe();
+      subscription?.unsubscribe();
     };
   }, []);
 

@@ -5,6 +5,37 @@
 //     React/TanStack dedupe, error logger plugins, and sandbox detection (port/host/strictPort).
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import { loadEnv } from "vite";
+
+const isVercelBuild = Boolean(process.env.VERCEL);
+
+function resolveBuildPublicSupabaseDefines(mode: string): Record<string, string> {
+  const allEnv = {
+    ...loadEnv(mode, process.cwd(), ""),
+    ...process.env,
+  };
+  const defines: Record<string, string> = {};
+
+  const resolvedUrl =
+    allEnv.VITE_SUPABASE_URL ||
+    allEnv.NEXT_PUBLIC_SUPABASE_URL ||
+    allEnv.SUPABASE_URL;
+  if (!allEnv.VITE_SUPABASE_URL && resolvedUrl) {
+    defines["import.meta.env.VITE_SUPABASE_URL"] = JSON.stringify(resolvedUrl);
+  }
+
+  const resolvedAnonKey =
+    allEnv.VITE_SUPABASE_ANON_KEY ||
+    allEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    allEnv.SUPABASE_ANON_KEY ||
+    allEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    allEnv.SUPABASE_PUBLISHABLE_KEY;
+  if (!allEnv.VITE_SUPABASE_ANON_KEY && resolvedAnonKey) {
+    defines["import.meta.env.VITE_SUPABASE_ANON_KEY"] = JSON.stringify(resolvedAnonKey);
+  }
+
+  return defines;
+}
 
 function cloudflareWorkersStubPlugin() {
   const virtualId = "\0virtual:cloudflare-workers-stub";
@@ -25,10 +56,15 @@ function cloudflareWorkersStubPlugin() {
       if (id !== "cloudflare:workers") {
         return null;
       }
-      // In local Vite dev (`serve`) or client browser builds, stub `cloudflare:workers`
-      // so `vite:import-analysis` never fails. Production SSR / Nitro builds keep
-      // `cloudflare:workers` external for Cloudflare `workerd`.
-      if (isServe || options?.ssr === false || this.environment?.name === "client") {
+      // In local Vite dev (`serve`), Vercel Node.js builds, or client browser builds,
+      // stub `cloudflare:workers` so Vite/Node never fail resolving it. Production
+      // Cloudflare SSR/Nitro builds keep `cloudflare:workers` external for `workerd`.
+      if (
+        isServe ||
+        isVercelBuild ||
+        options?.ssr === false ||
+        this.environment?.name === "client"
+      ) {
         return virtualId;
       }
       return null;
@@ -42,11 +78,15 @@ function cloudflareWorkersStubPlugin() {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  ...(isVercelBuild ? { nitro: { preset: "vercel" } } : {}),
+  vite: {
+    define: resolveBuildPublicSupabaseDefines(mode),
+  },
   plugins: [cloudflareWorkersStubPlugin()],
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
     server: { entry: "server" },
   },
-});
+}));
